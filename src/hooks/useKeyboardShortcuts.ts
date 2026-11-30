@@ -1,88 +1,116 @@
-import { useEffect, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
+import { platform } from '../lib/platform';
+import type { NavView } from '../types/library';
 
-interface KeyboardShortcutsProps {
-  onPlayPause: () => void;
-  onNext: () => void;
-  onPrevious: () => void;
-  onToggleSearch: () => void;
-  onToggleLyrics: () => void;
-  onVolumeUp: () => void;
-  onVolumeDown: () => void;
-  onNavigate: (view: string) => void;
-  onShowQueue?: () => void;
+export interface ShortcutHandlers {
+  playPause: () => void;
+  next: () => void;
+  previous: () => void;
+  seekBy: (deltaMs: number) => void;
+  volumeBy: (delta: number) => void;
+  search: () => void;
+  toggleLyrics: () => void;
+  toggleQueue: () => void;
+  fullscreenPlayer: () => void;
+  lyricsEditor: () => void;
+  navigate: (view: NavView) => void;
+  back: () => void;
+  forward: () => void;
 }
 
-export const useKeyboardShortcuts = ({
-  onPlayPause,
-  onNext,
-  onPrevious,
-  onToggleSearch,
-  onToggleLyrics,
-  onVolumeUp,
-  onVolumeDown,
-  onNavigate,
-  onShowQueue,
-}: KeyboardShortcutsProps) => {
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      const isInputFocused = ['INPUT', 'TEXTAREA'].includes(
-        document.activeElement?.tagName ?? ''
-      );
+const NAV_ORDER: NavView[] = ['home', 'songs', 'albums', 'artists', 'playlists', 'settings'];
 
-      // Don't capture shortcuts when typing in inputs (except Escape)
-      if (isInputFocused && e.key !== 'Escape') return;
+function isTyping(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable;
+}
 
-      const mod = e.metaKey || e.ctrlKey;
-
-      if (mod && e.key === 'f') {
-        e.preventDefault();
-        onToggleSearch();
-      } else if (mod && e.key === 'l') {
-        e.preventDefault();
-        onToggleLyrics();
-      } else if (mod && e.key === '1') {
-        e.preventDefault();
-        onNavigate('queue');
-      } else if (mod && e.key === '2') {
-        e.preventDefault();
-        onNavigate('tracks');
-      } else if (mod && e.key === '3') {
-        e.preventDefault();
-        onNavigate('albums');
-      } else if (mod && e.key === '4') {
-        e.preventDefault();
-        onNavigate('artists');
-      } else if (mod && e.key === '5') {
-        e.preventDefault();
-        onNavigate('playlists');
-      } else if (mod && e.key === '6') {
-        e.preventDefault();
-        onNavigate('settings');
-      } else if (mod && e.key === 'q' && onShowQueue) {
-        e.preventDefault();
-        onShowQueue();
-      } else if (mod && e.key === 'ArrowUp') {
-        e.preventDefault();
-        onVolumeUp();
-      } else if (mod && e.key === 'ArrowDown') {
-        e.preventDefault();
-        onVolumeDown();
-      } else if (!mod && e.key === ' ' && !isInputFocused) {
-        e.preventDefault();
-        onPlayPause();
-      } else if (!mod && e.key === 'n') {
-        e.preventDefault();
-        onNext();
-      } else if (!mod && e.key === 'p') {
-        e.preventDefault();
-        onPrevious();
-      }
-    },
-    [onPlayPause, onNext, onPrevious, onToggleSearch, onToggleLyrics, onVolumeUp, onVolumeDown, onNavigate, onShowQueue]
-  );
+/** Global keyboard shortcuts. Handlers are read from a ref, so callers can pass inline closures. */
+export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
+  const ref = useRef(handlers);
+  ref.current = handlers;
 
   useEffect(() => {
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleKeyDown]);
-};
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const h = ref.current;
+      const active = document.activeElement;
+      const typing = isTyping(active);
+      const mod = platform === 'mac' ? e.metaKey : e.ctrlKey;
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+      if (mod && !e.altKey) {
+        if (key === 'k' || (key === 'f' && !e.shiftKey)) {
+          e.preventDefault();
+          h.search();
+          return;
+        }
+        if (typing) return;
+        if (key === 'l' && e.shiftKey) return void (e.preventDefault(), h.lyricsEditor());
+        if (key === 'l') return void (e.preventDefault(), h.toggleLyrics());
+        if (key === 'u') return void (e.preventDefault(), h.toggleQueue());
+        if (key === 'f' && e.shiftKey) return void (e.preventDefault(), h.fullscreenPlayer());
+        if (key === ',') return void (e.preventDefault(), h.navigate('settings'));
+        if (key === 'ArrowRight') return void (e.preventDefault(), h.next());
+        if (key === 'ArrowLeft') return void (e.preventDefault(), h.previous());
+        if (key === 'ArrowUp') return void (e.preventDefault(), h.volumeBy(0.08));
+        if (key === 'ArrowDown') return void (e.preventDefault(), h.volumeBy(-0.08));
+        if (key === '[') return void (e.preventDefault(), h.back());
+        if (key === ']') return void (e.preventDefault(), h.forward());
+        const n = parseInt(key, 10);
+        if (n >= 1 && n <= NAV_ORDER.length) {
+          e.preventDefault();
+          h.navigate(NAV_ORDER[n - 1]);
+        }
+        return;
+      }
+
+      if (e.altKey && !mod) {
+        if (key === 'ArrowLeft') return void (e.preventDefault(), h.back());
+        if (key === 'ArrowRight') return void (e.preventDefault(), h.forward());
+        return;
+      }
+
+      if (typing) return;
+
+      if (key === ' ') {
+        // Let focused buttons, sliders and menus handle Space themselves
+        const role = active?.getAttribute('role');
+        if (active && (active.tagName === 'BUTTON' || role === 'slider' || role === 'radio' || role === 'switch' || role === 'menuitem')) return;
+        e.preventDefault();
+        h.playPause();
+      } else if (key === 'ArrowRight' && !e.shiftKey) {
+        if (active?.getAttribute('role') === 'slider' || active?.closest('[role="radiogroup"]')) return;
+        e.preventDefault();
+        h.seekBy(5000);
+      } else if (key === 'ArrowLeft' && !e.shiftKey) {
+        if (active?.getAttribute('role') === 'slider' || active?.closest('[role="radiogroup"]')) return;
+        e.preventDefault();
+        h.seekBy(-5000);
+      } else if (key === 'n') {
+        h.next();
+      } else if (key === 'p') {
+        h.previous();
+      }
+    };
+
+    // Mouse back/forward buttons
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        ref.current.back();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        ref.current.forward();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+}

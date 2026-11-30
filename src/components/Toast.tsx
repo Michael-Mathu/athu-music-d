@@ -1,79 +1,105 @@
-import { Box, IconButton, Typography } from '@mui/material';
-import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
-import { useTheme } from '@mui/material/styles';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Icon, type IconName } from './Icon';
 
-type ToastVariant = 'info' | 'success' | 'error';
-
-interface Toast {
-  id: number;
-  message: string;
-  variant: ToastVariant;
+interface ToastOptions {
+  icon?: IconName | 'spinner';
   action?: { label: string; onClick: () => void };
+  /** ms; 0 keeps it until dismissed. */
+  duration?: number;
 }
 
-export const ToastContainer = ({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) => {
-  const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
+interface ToastItem extends ToastOptions {
+  id: number;
+  message: string;
+  leaving?: boolean;
+}
+
+interface ToastApi {
+  toast: (message: string, opts?: ToastOptions) => number;
+  update: (id: number, message: string, opts?: ToastOptions) => void;
+  dismiss: (id: number) => void;
+}
+
+const ToastContext = createContext<ToastApi>({ toast: () => 0, update: () => {}, dismiss: () => {} });
+
+export const useToast = () => useContext(ToastContext);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  const nextId = useRef(1);
+  const timers = useRef(new Map<number, number>());
+
+  const remove = useCallback((id: number) => {
+    setItems((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)));
+    window.setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 220);
+    const timer = timers.current.get(id);
+    if (timer) window.clearTimeout(timer);
+    timers.current.delete(id);
+  }, []);
+
+  const schedule = useCallback(
+    (id: number, duration: number) => {
+      const old = timers.current.get(id);
+      if (old) window.clearTimeout(old);
+      if (duration > 0) timers.current.set(id, window.setTimeout(() => remove(id), duration));
+    },
+    [remove],
+  );
+
+  const toast = useCallback(
+    (message: string, opts: ToastOptions = {}) => {
+      const id = nextId.current++;
+      const duration = opts.duration ?? (opts.action ? 4500 : 2600);
+      setItems((prev) => [...prev.slice(-2), { id, message, ...opts }]);
+      schedule(id, duration);
+      return id;
+    },
+    [schedule],
+  );
+
+  const update = useCallback(
+    (id: number, message: string, opts: ToastOptions = {}) => {
+      setItems((prev) => prev.map((t) => (t.id === id ? { ...t, message, ...opts, leaving: false } : t)));
+      schedule(id, opts.duration ?? 2600);
+    },
+    [schedule],
+  );
+
+  const api = useMemo(() => ({ toast, update, dismiss: remove }), [toast, update, remove]);
 
   return (
-    <Box
-      sx={{
-        position: 'fixed',
-        bottom: 24,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: 2000,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 1,
-        alignItems: 'center',
-        pointerEvents: 'none',
-      }}
-    >
-      {toasts.map((toast) => (
-        <Box
-          key={toast.id}
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 1.5,
-            px: 2,
-            py: 1,
-            bgcolor: isDark ? 'rgba(28,28,32,0.94)' : 'rgba(255,255,255,0.94)',
-            backdropFilter: 'blur(24px)',
-            WebkitBackdropFilter: 'blur(24px)',
-            border: `0.5px solid ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-            borderRadius: '10px',
-            boxShadow: '0 8px 32px rgba(0,0,0,0.14)',
-            minWidth: 280,
-            maxWidth: 420,
-            pointerEvents: 'auto',
-          }}
-        >
-          <Typography sx={{ flexGrow: 1, fontSize: 13, fontWeight: 500, color: 'text.primary' }}>
-            {toast.message}
-          </Typography>
-          {toast.action && (
-            <Typography
-              onClick={(e) => {
-                e.stopPropagation();
-                toast.action?.onClick();
-              }}
-              sx={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: 'primary.main',
-                cursor: 'pointer',
-              }}
-            >
-              {toast.action.label}
-            </Typography>
-          )}
-          <IconButton size="small" onClick={() => onDismiss(toast.id)} sx={{ color: 'text.secondary' }}>
-            <CloseRoundedIcon sx={{ fontSize: 16 }} />
-          </IconButton>
-        </Box>
-      ))}
-    </Box>
+    <ToastContext.Provider value={api}>
+      {children}
+      {createPortal(
+        <div className="toast-stack" role="status" aria-live="polite">
+          {items.map((t) => (
+            <div key={t.id} className={`toast ${t.leaving ? 'is-leaving' : ''}`}>
+              {t.icon === 'spinner' ? (
+                <span className="toast-spinner" />
+              ) : (
+                <span className="toast-icon">
+                  <Icon name={t.icon ?? 'check'} size={13} strokeWidth={2.4} />
+                </span>
+              )}
+              <span>{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  className="toast-action"
+                  onClick={() => {
+                    t.action?.onClick();
+                    remove(t.id);
+                  }}
+                >
+                  {t.action.label}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </ToastContext.Provider>
   );
-};
+}

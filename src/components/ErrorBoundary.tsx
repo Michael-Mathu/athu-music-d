@@ -1,65 +1,88 @@
 import React from 'react';
 
-interface State { hasError: boolean; error: Error | null; }
+interface State {
+  hasError: boolean;
+  error: Error | null;
+  showDetails: boolean;
+}
 
-export class ErrorBoundary extends React.Component<
-  { children: React.ReactNode }, State
-> {
-  state: State = { hasError: false, error: null };
+export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
+  state: State = { hasError: false, error: null, showDetails: false };
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromError(error: Error): Partial<State> {
     return { hasError: true, error };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('Athu Music crashed:', error, info.componentStack);
+  }
+
   render() {
-    if (this.state.hasError) {
-      const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      return (
-        <div style={{
-          padding: '40px',
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div
+        style={{
           height: '100vh',
-          backgroundColor: isDark ? '#1E1E1E' : '#FAFAFA',
-          color: isDark ? '#FFFFFF' : '#1A1A1A',
-          fontFamily: "'Inter', system-ui, sans-serif",
-        }}>
-          <h2 style={{ marginBottom: '16px', fontWeight: 700 }}>Something went wrong</h2>
-          <p style={{ fontSize: '14px', marginBottom: '16px', opacity: 0.7 }}>
-            The app encountered an unexpected error. Please reload to continue.
-          </p>
-          <pre style={{
-            backgroundColor: isDark ? '#2A2A2A' : '#F0F0F0',
-            padding: '20px',
-            borderRadius: '8px',
-            fontSize: '12px',
-            color: '#E05C5C',
-            overflow: 'auto',
-            maxHeight: '300px',
-            whiteSpace: 'pre-wrap',
-            border: isDark ? '0.5px solid rgba(255,255,255,0.08)' : '0.5px solid rgba(0,0,0,0.1)',
-          }}>
-            {this.state.error?.message}
-            {'\n'}
-            {this.state.error?.stack}
-          </pre>
-          <button
-            onClick={() => window.location.reload()}
+          display: 'grid',
+          placeItems: 'center',
+          padding: 32,
+          background: 'var(--bg, #0b0b0e)',
+          color: 'var(--label-1, #fff)',
+          fontFamily: 'var(--font-sans, system-ui)',
+        }}
+      >
+        <div style={{ maxWidth: 520, textAlign: 'center' }}>
+          <div
             style={{
-              marginTop: '16px',
-              padding: '8px 20px',
-              background: '#3584E4',
-              border: 'none',
-              borderRadius: '8px',
-              color: '#fff',
-              fontSize: '13px',
-              fontWeight: 600,
-              cursor: 'pointer',
+              width: 72,
+              height: 72,
+              margin: '0 auto 22px',
+              borderRadius: 22,
+              display: 'grid',
+              placeItems: 'center',
+              background: 'color-mix(in srgb, var(--danger, #ff453a) 18%, transparent)',
+              color: 'var(--danger, #ff453a)',
+              fontSize: 34,
+              fontWeight: 700,
             }}
           >
-            Reload app
-          </button>
+            !
+          </div>
+          <h2 style={{ font: '700 24px/1.2 var(--font-display, system-ui)', letterSpacing: '-0.02em', margin: '0 0 10px' }}>Something went wrong</h2>
+          <p style={{ color: 'var(--label-2, #aaa)', fontSize: 14, lineHeight: 1.5, margin: '0 0 24px' }}>
+            Athu Music hit an unexpected problem. Your library and playlists are safe — reloading usually fixes it.
+          </p>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+            <button type="button" className="btn btn-filled btn-lg" onClick={() => window.location.reload()}>
+              Reload Athu Music
+            </button>
+            <button type="button" className="btn btn-gray btn-lg" onClick={() => this.setState((s) => ({ showDetails: !s.showDetails }))}>
+              {this.state.showDetails ? 'Hide Details' : 'Show Details'}
+            </button>
+          </div>
+          {this.state.showDetails && (
+            <pre
+              style={{
+                marginTop: 20,
+                textAlign: 'left',
+                padding: 16,
+                borderRadius: 14,
+                background: 'var(--surface-2, #222)',
+                color: 'var(--label-2, #ccc)',
+                fontSize: 11.5,
+                maxHeight: 260,
+                overflow: 'auto',
+                whiteSpace: 'pre-wrap',
+                userSelect: 'text',
+              }}
+            >
+              {this.state.error?.message}
+              {'\n\n'}
+              {this.state.error?.stack}
+            </pre>
+          )}
         </div>
-      );
-    }
-    return this.props.children;
+      </div>
+    );
   }
 }

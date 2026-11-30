@@ -320,6 +320,15 @@ pub fn remove_track_from_playlist(conn: &Connection, playlist_id: i64, track_id:
     Ok(())
 }
 
+pub fn delete_playlist(conn: &Connection, playlist_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+        params![playlist_id],
+    )?;
+    conn.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+    Ok(())
+}
+
 pub fn get_playlist_tracks(conn: &Connection, playlist_id: i64) -> Result<Vec<PlaylistTrackRecord>> {
     let mut stmt = conn.prepare(
         "

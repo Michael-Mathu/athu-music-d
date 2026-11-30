@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchAlbumArt,
   getPlaybackPosMs,
@@ -9,9 +9,9 @@ import {
   setVolume as setPlayerVolume,
   updateOsMetadata,
 } from './tauri';
-import { fetchSyncedLyrics } from './metadata';
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
-import type { LyricsPayload, Track } from '../types/library';
+import { isTauri } from './platform';
+import { createPositionStore, type PositionStore } from './clock';
+import type { Track } from '../types/library';
 import { shuffleArray } from '../hooks/useLibrary';
 
 interface UsePlaybackOptions {
@@ -19,195 +19,314 @@ interface UsePlaybackOptions {
   loadLibrary: () => Promise<Track[]>;
 }
 
+export type RepeatMode = 'off' | 'all' | 'one';
+
+const RECENT_KEY = 'athu-recent-v1';
+const VOLUME_KEY = 'athu-volume-v1';
+
+const loadRecent = (): number[] => {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    return raw ? (JSON.parse(raw) as number[]).filter((n) => typeof n === 'number') : [];
+  } catch {
+    return [];
+  }
+};
+
+const loadVolume = (): number => {
+  try {
+    const v = parseFloat(localStorage.getItem(VOLUME_KEY) ?? '');
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7;
+  } catch {
+    return 0.7;
+  }
+};
+
 export function usePlayback({ tracks, loadLibrary }: UsePlaybackOptions) {
   const [currentTrackId, setCurrentTrackId] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [volume, setVolume] = useState(0.5);
-  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
-  const [artworkLoading, setArtworkLoading] = useState(false);
-  const [playbackPosMs, setPlaybackPosMs] = useState(0);
+  const [volume, setVolume] = useState<number>(loadVolume);
+  const posStoreRef = useRef<PositionStore | null>(null);
+  if (!posStoreRef.current) posStoreRef.current = createPositionStore();
+  const posStore = posStoreRef.current;
   const [queueTrackIds, setQueueTrackIds] = useState<number[]>([]);
   const [queueIndex, setQueueIndex] = useState(-1);
   const [shuffleEnabled, setShuffleEnabled] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [recentIds, setRecentIds] = useState<number[]>(loadRecent);
 
   const trackEndHandledRef = useRef<number | null>(null);
   const [isSeeking, setIsSeeking] = useState(false);
   const seekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const artAttemptedRef = useRef<Set<number>>(new Set());
+  const preMuteVolumeRef = useRef(0.7);
+  const skipRef = useRef<(direction: -1 | 1, fromTrackEnd?: boolean) => Promise<void>>(async () => {});
 
-  // Sync volume
+  // Sync + persist volume
   useEffect(() => {
-    void setPlayerVolume(volume);
+    void setPlayerVolume(volume).catch(() => {});
+    try {
+      localStorage.setItem(VOLUME_KEY, String(volume));
+    } catch {
+      /* no-op */
+    }
   }, [volume]);
 
-  // Keep queueIndex in sync with currentTrackId
+  // Keep queueIndex pointing at the current track (tolerates duplicates in the queue)
   useEffect(() => {
     if (currentTrackId === null) return;
+    if (queueTrackIds[queueIndex] === currentTrackId) return;
     const idx = queueTrackIds.indexOf(currentTrackId);
-    if (idx >= 0 && idx !== queueIndex) setQueueIndex(idx);
+    if (idx >= 0) setQueueIndex(idx);
   }, [currentTrackId, queueIndex, queueTrackIds]);
 
   // Clamp queueIndex
   useEffect(() => {
-    if (queueTrackIds.length === 0) { setQueueIndex(-1); return; }
+    if (queueTrackIds.length === 0) {
+      setQueueIndex(-1);
+      return;
+    }
     if (queueIndex >= queueTrackIds.length) setQueueIndex(queueTrackIds.length - 1);
   }, [queueIndex, queueTrackIds]);
 
   const currentTrack = tracks.find((t) => t.id === currentTrackId) ?? null;
+  const currentKey = currentTrack ? `${currentTrack.id}:${currentTrack.artist}:${currentTrack.title}` : null;
 
-  // Fetch lyrics when track changes
-  useEffect(() => {
-    if (!currentTrack) { setLyrics(null); return; }
-    let cancelled = false;
-    fetchSyncedLyrics(currentTrack.artist, currentTrack.title, currentTrack.duration, currentTrack.id)
-      .then((l) => { if (!cancelled) setLyrics(l); })
-      .catch(() => { if (!cancelled) setLyrics(null); });
-    return () => { cancelled = true; };
-  }, [currentTrack]);
-
-  const refreshLyrics = useCallback(async () => {
-    if (!currentTrack) return;
-    try {
-      const l = await fetchSyncedLyrics(currentTrack.artist, currentTrack.title, currentTrack.duration, currentTrack.id);
-      setLyrics(l);
-    } catch { setLyrics(null); }
-  }, [currentTrack]);
-
-  // Update OS media metadata
+  // Update OS media metadata (SMTC / MPRIS / Now Playing)
   useEffect(() => {
     if (!currentTrack) return;
-    updateOsMetadata(currentTrack.title, currentTrack.artist, currentTrack.album, currentTrack.duration * 1000, isPlaying).catch(console.error);
-  }, [currentTrack, isPlaying]);
+    updateOsMetadata(currentTrack.title, currentTrack.artist, currentTrack.album, currentTrack.duration * 1000, isPlaying).catch(
+      () => {},
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentKey, isPlaying]);
 
-  // Fetch album art if missing
+  // Fetch album art once per album if missing (never retry in a loop)
   useEffect(() => {
-    if (!currentTrack || currentTrack.cover_art_data_url || currentTrack.album_id === null || artworkLoading) return;
-    let cancelled = false;
-    setArtworkLoading(true);
-    fetchAlbumArt(currentTrack.album_id!)
-      .then(() => { if (!cancelled) return loadLibrary(); })
-      .catch(() => {})
-      .finally(() => { if (!cancelled) setArtworkLoading(false); });
-    return () => { cancelled = true; };
-  }, [artworkLoading, currentTrack, loadLibrary]);
+    if (!currentTrack || currentTrack.cover_art_data_url || currentTrack.album_id === null) return;
+    const albumId = currentTrack.album_id;
+    if (artAttemptedRef.current.has(albumId)) return;
+    artAttemptedRef.current.add(albumId);
+    fetchAlbumArt(albumId)
+      .then(() => loadLibrary())
+      .catch(() => {});
+  }, [currentTrack, loadLibrary]);
 
-  // Playback position polling
+  // Playback position polling (outside React state — see PositionStore) + end-of-track detection
   useEffect(() => {
     if (!currentTrack || !isPlaying || isSeeking) return;
     let cancelled = false;
+    const durationMs = currentTrack.duration * 1000;
+    const id = currentTrack.id;
     const interval = window.setInterval(async () => {
       try {
         const next = await getPlaybackPosMs();
-        if (!cancelled && !isSeeking) setPlaybackPosMs(next);
-      } catch { /* ignore */ }
-    }, 500);
-    return () => { cancelled = true; window.clearInterval(interval); };
-  }, [currentTrack, isPlaying, isSeeking]);
+        if (cancelled) return;
+        posStore.set(next);
+        if (durationMs > 0 && next >= durationMs - 300 && trackEndHandledRef.current !== id) {
+          trackEndHandledRef.current = id;
+          void skipRef.current(1, true);
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [currentTrack, isPlaying, isSeeking, posStore]);
 
-  const handlePlayTrack = useCallback(async (trackId: number) => {
-    const track = tracks.find((t) => t.id === trackId);
-    if (!track) return;
-    try {
+  const recordRecent = useCallback((id: number) => {
+    setRecentIds((prev) => {
+      const next = [id, ...prev.filter((x) => x !== id)].slice(0, 60);
+      try {
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      } catch {
+        /* no-op */
+      }
+      return next;
+    });
+  }, []);
+
+  const startTrack = useCallback(
+    async (track: Track) => {
       await playAudio(track.file_path);
       setCurrentTrackId(track.id);
       setIsPlaying(true);
-      setPlaybackPosMs(0);
-      setQueueTrackIds((prev) => {
-        if (prev.includes(track.id)) {
-          setQueueIndex(prev.indexOf(track.id));
-          return prev;
-        }
-        const next = [...prev, track.id];
-        setQueueIndex(next.length - 1);
-        return next;
-      });
+      posStore.set(0);
       trackEndHandledRef.current = null;
-    } catch (err) { console.error(err); }
-  }, [tracks]);
+      recordRecent(track.id);
+    },
+    [recordRecent, posStore],
+  );
+
+  /** Play a single track; appends it to the queue if it isn't there yet. */
+  const handlePlayTrack = useCallback(
+    async (trackId: number) => {
+      const track = tracks.find((t) => t.id === trackId);
+      if (!track) return;
+      try {
+        await startTrack(track);
+        setQueueTrackIds((prev) => {
+          if (prev.includes(track.id)) {
+            setQueueIndex(prev.indexOf(track.id));
+            return prev;
+          }
+          const next = [...prev, track.id];
+          setQueueIndex(next.length - 1);
+          return next;
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [tracks, startTrack],
+  );
+
+  /** Replace the queue with a list (album, playlist, songs view…) and start at an index. */
+  const playFromList = useCallback(
+    async (ids: number[], startIndex = 0, opts: { shuffle?: boolean } = {}) => {
+      if (ids.length === 0) return;
+      let queue = ids.slice();
+      let start = Math.min(Math.max(startIndex, 0), queue.length - 1);
+      if (opts.shuffle) {
+        const first = opts.shuffle && startIndex < 0 ? queue[Math.floor(Math.random() * queue.length)] : queue[start];
+        queue = [first, ...shuffleArray(queue.filter((id) => id !== first))];
+        start = 0;
+        setShuffleEnabled(true);
+      } else if (shuffleEnabled) {
+        const first = queue[start];
+        queue = [first, ...shuffleArray(queue.filter((id) => id !== first))];
+        start = 0;
+      }
+      const track = tracks.find((t) => t.id === queue[start]);
+      if (!track) return;
+      try {
+        await startTrack(track);
+        setQueueTrackIds(queue);
+        setQueueIndex(start);
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [tracks, startTrack, shuffleEnabled],
+  );
+
+  /** Jump to a specific position in the current queue. */
+  const playAtIndex = useCallback(
+    async (index: number) => {
+      const id = queueTrackIds[index];
+      const track = tracks.find((t) => t.id === id);
+      if (!track) return;
+      try {
+        await startTrack(track);
+        setQueueIndex(index);
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [queueTrackIds, tracks, startTrack],
+  );
 
   const handleTogglePlayback = useCallback(async () => {
     if (!currentTrack) {
-      if (tracks.length > 0) await handlePlayTrack(tracks[0].id);
+      if (tracks.length > 0) await playFromList(tracks.map((t) => t.id), 0);
       return;
     }
     try {
-      if (isPlaying) { await pauseAudio(); setIsPlaying(false); }
-      else { await resumeAudio(); setIsPlaying(true); }
-    } catch (err) { console.error(err); }
-  }, [currentTrack, handlePlayTrack, isPlaying, tracks]);
+      if (isPlaying) {
+        await pauseAudio();
+        setIsPlaying(false);
+      } else {
+        await resumeAudio();
+        setIsPlaying(true);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }, [currentTrack, playFromList, isPlaying, tracks]);
 
   const handleSeek = useCallback(async (posMs: number) => {
+    const target = Math.max(0, Math.floor(posMs));
     try {
       setIsSeeking(true);
       if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-      await seekPlaybackMs(Math.max(0, Math.floor(posMs)));
-      setPlaybackPosMs(Math.max(0, Math.floor(posMs)));
-      seekTimeoutRef.current = setTimeout(() => setIsSeeking(false), 1000);
-    } catch { setIsSeeking(false); }
-  }, []);
-
-  const handleSkip = useCallback(async (direction: -1 | 1, fromTrackEnd = false) => {
-    if (tracks.length === 0 || queueTrackIds.length === 0) return;
-
-    if (repeatMode === 'one' && fromTrackEnd && currentTrack) {
-      await handlePlayTrack(currentTrack.id);
-      return;
+      posStore.set(target);
+      await seekPlaybackMs(target);
+      seekTimeoutRef.current = setTimeout(() => setIsSeeking(false), 600);
+    } catch {
+      setIsSeeking(false);
     }
+  }, [posStore]);
 
-    const currentIdx = queueIndex >= 0 ? queueIndex : 0;
-    const nextIdx = currentIdx + direction;
+  const handleSkip = useCallback(
+    async (direction: -1 | 1, fromTrackEnd = false) => {
+      if (tracks.length === 0 || queueTrackIds.length === 0) return;
 
-    if (nextIdx < 0) {
-      if (repeatMode === 'all') {
-        const wrappedTrack = tracks.find((t) => t.id === queueTrackIds[queueTrackIds.length - 1]);
-        if (wrappedTrack) await handlePlayTrack(wrappedTrack.id);
+      if (repeatMode === 'one' && fromTrackEnd && currentTrack) {
+        await startTrack(currentTrack);
+        return;
       }
-      return;
-    }
 
-    if (nextIdx >= queueTrackIds.length) {
-      if (repeatMode === 'all') {
-        const wrappedTrack = tracks.find((t) => t.id === queueTrackIds[0]);
-        if (wrappedTrack) await handlePlayTrack(wrappedTrack.id);
-      } else if (fromTrackEnd) {
-        setIsPlaying(false);
+      // "Previous" restarts the song when we're more than 3 seconds in
+      if (direction === -1 && !fromTrackEnd && posStore.get() > 3000 && currentTrack) {
+        await handleSeek(0);
+        return;
       }
-      return;
-    }
 
-    const nextTrack = tracks.find((t) => t.id === queueTrackIds[nextIdx]);
-    if (nextTrack) await handlePlayTrack(nextTrack.id);
-  }, [tracks, queueTrackIds, repeatMode, currentTrack, queueIndex, handlePlayTrack]);
+      const currentIdx = queueIndex >= 0 ? queueIndex : 0;
+      const nextIdx = currentIdx + direction;
 
-  // Track end detection
+      if (nextIdx < 0) {
+        if (repeatMode === 'all') await playAtIndex(queueTrackIds.length - 1);
+        else if (currentTrack) await handleSeek(0);
+        return;
+      }
+
+      if (nextIdx >= queueTrackIds.length) {
+        if (repeatMode === 'all') await playAtIndex(0);
+        else if (fromTrackEnd) setIsPlaying(false);
+        return;
+      }
+
+      await playAtIndex(nextIdx);
+    },
+    [tracks.length, queueTrackIds, repeatMode, currentTrack, queueIndex, playAtIndex, startTrack, handleSeek],
+  );
+
+  skipRef.current = handleSkip;
+
+  // OS media key actions
   useEffect(() => {
-    if (!isPlaying || !currentTrack) return;
-    const durationMs = currentTrack.duration * 1000;
-    if (durationMs <= 0) return;
-    if (playbackPosMs >= durationMs - 300 && trackEndHandledRef.current !== currentTrack.id) {
-      trackEndHandledRef.current = currentTrack.id;
-      void handleSkip(1, true);
-    }
-  }, [currentTrack, handleSkip, isPlaying, playbackPosMs]);
-
-  // Listen for OS media actions
-  useEffect(() => {
-    let unlisten: UnlistenFn | null = null;
-    void listen<string>('os-media-action', (event) => {
-      if (event.payload === 'play' && !isPlaying) handleTogglePlayback();
-      else if (event.payload === 'pause' && isPlaying) handleTogglePlayback();
-      else if (event.payload === 'next') void handleSkip(1);
-      else if (event.payload === 'previous') void handleSkip(-1);
-    }).then((fn) => { unlisten = fn; });
-    return () => { if (unlisten) unlisten(); };
+    if (!isTauri) return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<string>('os-media-action', (event) => {
+          if (event.payload === 'play' && !isPlaying) void handleTogglePlayback();
+          else if (event.payload === 'pause' && isPlaying) void handleTogglePlayback();
+          else if (event.payload === 'next') void handleSkip(1);
+          else if (event.payload === 'previous') void handleSkip(-1);
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
   }, [handleTogglePlayback, handleSkip, isPlaying]);
 
-  // Shuffle toggle — actually shuffles the queue
+  // Shuffle toggle — shuffles the upcoming queue, keeping the current track first
   const handleToggleShuffle = useCallback(() => {
     setShuffleEnabled((prev) => {
       const next = !prev;
       if (next && queueTrackIds.length > 1) {
-        // Shuffle but keep current track first
         const withoutCurrent = queueTrackIds.filter((id) => id !== currentTrackId);
         const shuffled = shuffleArray(withoutCurrent);
         const newQueue = currentTrackId ? [currentTrackId, ...shuffled] : shuffled;
@@ -218,48 +337,119 @@ export function usePlayback({ tracks, loadLibrary }: UsePlaybackOptions) {
     });
   }, [currentTrackId, queueTrackIds]);
 
-  // Cycle repeat mode
   const handleCycleRepeatMode = useCallback(() => {
     setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
   }, []);
 
-  // Play next - insert track after current track in queue
-  const handlePlayNext = useCallback((trackId: number) => {
-    setQueueTrackIds((prev) => {
-      const currentIdx = prev.indexOf(currentTrackId ?? -1);
-      const insertIdx = currentIdx >= 0 ? currentIdx + 1 : prev.length;
-      const newQueue = [...prev];
-      newQueue.splice(insertIdx, 0, trackId);
-      return newQueue;
-    });
-  }, [currentTrackId]);
+  /** Insert a track right after the current one. */
+  const handlePlayNext = useCallback(
+    (trackId: number) => {
+      setQueueTrackIds((prev) => {
+        const cur = queueIndex >= 0 && prev[queueIndex] === currentTrackId ? queueIndex : prev.indexOf(currentTrackId ?? -1);
+        // Drop a pending duplicate further down so the track isn't queued twice
+        const next = prev.filter((id, i) => !(id === trackId && i > cur));
+        next.splice(cur >= 0 ? cur + 1 : next.length, 0, trackId);
+        return next;
+      });
+    },
+    [currentTrackId, queueIndex],
+  );
 
-  // Add to queue - append track to end
+  /** Append to the end of the queue. */
   const handleAddToQueue = useCallback((trackId: number) => {
     setQueueTrackIds((prev) => [...prev, trackId]);
   }, []);
 
-  return {
-    currentTrack,
-    currentTrackId,
-    isPlaying,
-    volume,
-    setVolume,
-    lyrics,
-    playbackPosMs,
-    queueTrackIds,
-    setQueueTrackIds,
-    queueIndex,
-    shuffleEnabled,
-    repeatMode,
-    handlePlayTrack,
-    handleTogglePlayback,
-    handleSeek,
-    handleSkip,
-    handleToggleShuffle,
-    handleCycleRepeatMode,
-    handlePlayNext,
-    handleAddToQueue,
-    refreshLyrics,
-  };
+  const addManyToQueue = useCallback((ids: number[]) => {
+    setQueueTrackIds((prev) => [...prev, ...ids]);
+  }, []);
+
+  const removeFromQueue = useCallback(
+    (index: number) => {
+      setQueueTrackIds((prev) => {
+        if (index < 0 || index >= prev.length || index === queueIndex) return prev;
+        const next = prev.slice();
+        next.splice(index, 1);
+        if (index < queueIndex) setQueueIndex((q) => q - 1);
+        return next;
+      });
+    },
+    [queueIndex],
+  );
+
+  /** Clear everything after the current track. */
+  const clearUpNext = useCallback(() => {
+    setQueueTrackIds((prev) => (queueIndex >= 0 ? prev.slice(0, queueIndex + 1) : []));
+  }, [queueIndex]);
+
+  const toggleMute = useCallback(() => {
+    setVolume((v) => {
+      if (v > 0) {
+        preMuteVolumeRef.current = v;
+        return 0;
+      }
+      return preMuteVolumeRef.current || 0.7;
+    });
+  }, []);
+
+  const playback = useMemo(
+    () => ({
+      currentTrack,
+      currentTrackId,
+      isPlaying,
+      volume,
+      setVolume,
+      toggleMute,
+      queueTrackIds,
+      setQueueTrackIds,
+      queueIndex,
+      shuffleEnabled,
+      repeatMode,
+      recentIds,
+      handlePlayTrack,
+      playFromList,
+      playAtIndex,
+      handleTogglePlayback,
+      handleSeek,
+      handleSkip,
+      handleToggleShuffle,
+      handleCycleRepeatMode,
+      handlePlayNext,
+      handleAddToQueue,
+      addManyToQueue,
+      removeFromQueue,
+      clearUpNext,
+      /** Last reported position (ms) — prefer the playback clock for smooth UI. */
+      getPositionMs: () => posStore.get(),
+    }),
+    [
+      currentTrack,
+      currentTrackId,
+      isPlaying,
+      volume,
+      toggleMute,
+      queueTrackIds,
+      queueIndex,
+      shuffleEnabled,
+      repeatMode,
+      recentIds,
+      handlePlayTrack,
+      playFromList,
+      playAtIndex,
+      handleTogglePlayback,
+      handleSeek,
+      handleSkip,
+      handleToggleShuffle,
+      handleCycleRepeatMode,
+      handlePlayNext,
+      handleAddToQueue,
+      addManyToQueue,
+      removeFromQueue,
+      clearUpNext,
+    ],
+  );
+
+  return { playback, positionStore: posStore };
 }
+
+export type Playback = ReturnType<typeof usePlayback>['playback'];

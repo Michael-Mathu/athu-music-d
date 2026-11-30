@@ -6,61 +6,74 @@ on:
   workflow_dispatch:
 
 jobs:
-  release:
+  build:
+    name: Build (${{ matrix.name }})
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: 'ubuntu-22.04'
+          - name: Linux
+            platform: ubuntu-22.04
             args: '--bundles deb,appimage,rpm'
-          - platform: 'windows-latest'
+          - name: Windows
+            platform: windows-latest
             args: '--bundles msi,nsis'
-
+          - name: macOS (Apple Silicon)
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin --bundles app,dmg'
+            rust-targets: aarch64-apple-darwin
+          - name: macOS (Intel)
+            platform: macos-latest
+            args: '--target x86_64-apple-darwin --bundles app,dmg'
+            rust-targets: x86_64-apple-darwin
     runs-on: ${{ matrix.platform }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install dependencies (Linux only)
-        if: matrix.platform == 'ubuntu-22.04'
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            rpm \
-            libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libasound2-dev \
-            libdbus-1-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf rpm libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libasound2-dev libdbus-1-dev
 
-      - name: Rust setup
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'windows-latest' && 'x86_64-pc-windows-msvc' || '' }}
+          targets: ${{ matrix.rust-targets || '' }}
 
-      - name: Node.js setup
-        uses: actions/setup-node@v4
+      - uses: swatinem/rust-cache@v2
         with:
-          node-version: 24
-          cache: 'npm'
+          workspaces: src-tauri -> target
 
-      - name: Install Node.js dependencies
-        run: npm install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
 
-      - name: Build Tauri App
+      - run: npm ci
+
+      - name: Build and upload
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "Athu Music D ${{ github.ref_name }}"
-          releaseBody: "Athu Music D: Multi-platform release including AppImage."
-          releaseDraft: false
+          releaseName: 'Athu Music D ${{ github.ref_name }}'
+          releaseBodyPath: .github/RELEASE_NOTES.md
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false --latest

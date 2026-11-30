@@ -1,238 +1,219 @@
-import { Box, Typography, IconButton } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import { Album, Track } from '../types/library';
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
-import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
-import { useMemo } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
+import { VirtuosoGrid } from 'react-virtuoso';
+import { useApp } from '../app/AppContext';
+import { Artwork } from '../components/Artwork';
+import { FilterField, MediaCard, PageHeader, Shelf, SortButton } from '../components/Collections';
+import { EmptyState, IconButton } from '../components/Controls';
+import { Icon } from '../components/Icon';
+import { useMenu, type MenuItem } from '../components/Menu';
+import { TrackList } from '../components/TrackList';
+import { GridSkeleton } from '../components/Skeletons';
 import { useSort } from '../hooks/useSort';
+import { useArtworkPalette } from '../hooks/useArtworkPalette';
 import { sortItems } from '../lib/utils/sorting';
-import { LibrarySort } from '../components/LibrarySort';
-import { CoverArtImage } from '../components/CoverArtImage';
+import { ambientFromPalette } from '../lib/color';
+import { usePreferences } from '../lib/preferences';
+import { formatTotalDuration, plural } from '../lib/format';
+import type { Album } from '../types/library';
 
-const formatDuration = (duration: number) => {
-  const minutes = Math.floor(duration / 60);
-  const seconds = Math.floor(duration % 60);
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-};
-
-interface AlbumDetailsProps {
-  album: Album;
-  tracks: Track[];
-  onBack: () => void;
-  onPlayTrack: (id: number) => void;
+export function Albums() {
+  const { route } = useApp();
+  return route.id ? <AlbumDetail albumId={route.id} /> : <AlbumGrid />;
 }
 
-const AlbumDetailsInternal = ({ album, tracks, onBack, onPlayTrack }: AlbumDetailsProps) => {
-  const theme = useTheme();
-  const vinyl = theme.vinyl;
-  const isDark = theme.palette.mode === 'dark';
-  const albumTracks = useMemo(() => tracks.filter((t) => t.album_id === album.id), [album.id, tracks]);
+function useAlbumMenu() {
+  const { library, actions } = useApp();
+  return (album: Album): MenuItem[] => {
+    const ids = library.tracks.filter((t) => t.album_id === album.id).map((t) => t.id);
+    return [
+      { label: 'Play', icon: 'play', onSelect: () => actions.playList(ids, 0) },
+      { label: 'Shuffle', icon: 'shuffle', onSelect: () => actions.shuffleList(ids) },
+      { separator: true },
+      { label: 'Play Next', icon: 'queue', onSelect: () => actions.playNext(ids) },
+      { label: 'Add to Queue', icon: 'plus', onSelect: () => actions.addToQueue(ids) },
+      {
+        label: 'Add to Playlist',
+        icon: 'playlist',
+        submenu: [
+          { label: 'New Playlist…', icon: 'plus', onSelect: () => actions.newPlaylist(ids) },
+          ...(library.playlists.length ? [{ separator: true }] : []),
+          ...library.playlists.map((pl) => ({ label: pl.name, onSelect: () => actions.addToPlaylist(pl, ids) })),
+        ],
+      },
+      { separator: true },
+      { label: 'Go to Artist', icon: 'mic', onSelect: () => actions.showArtist(album.artist_id) },
+    ];
+  };
+}
+
+function AlbumGrid() {
+  const { library, navigate, actions, scrollEl } = useApp();
+  const [sort, setSort] = useSort('athu_sort_albums', 'name_asc');
+  const [filter, setFilter] = useState('');
+  const deferred = useDeferredValue(filter);
+  const albumMenu = useAlbumMenu();
+
+  const shown = useMemo(() => {
+    const sorted = sortItems(library.albums, sort);
+    const q = deferred.trim().toLowerCase();
+    return q ? sorted.filter((a) => `${a.title} ${a.artist}`.toLowerCase().includes(q)) : sorted;
+  }, [library.albums, sort, deferred]);
+
+  const tracksByAlbum = useMemo(() => {
+    const m = new Map<number, number[]>();
+    for (const t of library.tracks) {
+      if (t.album_id == null) continue;
+      const list = m.get(t.album_id);
+      if (list) list.push(t.id);
+      else m.set(t.album_id, [t.id]);
+    }
+    return m;
+  }, [library.tracks]);
+
+  if (library.loaded && library.albums.length === 0) {
+    return (
+      <div className="page view-enter">
+        <PageHeader title="Albums" />
+        <EmptyState icon="albums" title="No Albums Yet" description="Albums appear here once your music folder has been scanned.">
+          <button type="button" className="btn btn-filled" onClick={actions.chooseFolderAndScan}>
+            <Icon name="folderPlus" size={16} /> Add Music Folder
+          </button>
+        </EmptyState>
+      </div>
+    );
+  }
+
+  const renderCard = (album: Album) => (
+    <MediaCard
+      title={album.title}
+      subtitle={album.year ? `${album.artist} · ${album.year}` : album.artist}
+      art={<Artwork src={album.cover_art_data_url} seed={album.title} icon="albums" />}
+      onOpen={() => navigate('albums', album.id)}
+      onPlay={() => actions.playList(tracksByAlbum.get(album.id) ?? [], 0)}
+      menu={() => albumMenu(album)}
+    />
+  );
 
   return (
-    <Box sx={{ width: '100%', pb: 10, display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ display: 'flex', gap: 3, p: 4, alignItems: 'flex-start' }}>
-        <IconButton
-          onClick={onBack}
-          sx={{
-            color: 'text.primary',
-            bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
-            '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' },
-          }}
-        >
-          <ArrowBackRoundedIcon sx={{ fontSize: 20 }} />
-        </IconButton>
-        <Box
-          sx={{
-            width: 200,
-            height: 200,
-            borderRadius: '14px',
-            overflow: 'hidden',
-            flexShrink: 0,
-            boxShadow: '0 8px 30px rgba(0,0,0,0.18)',
-            bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
-          }}
-        >
-          <Box
-            component="img"
-            src={album.cover_art_data_url || '/src/assets/logo.png'}
-            alt={album.title}
-            sx={{
-              width: '100%',
-              height: '100%',
-              objectFit: album.cover_art_data_url ? 'cover' : 'contain',
-              p: album.cover_art_data_url ? 0 : 8,
-              display: 'block',
-            }}
-          />
-        </Box>
-        <Box sx={{ display: 'flex', flexDirection: 'column', pt: 1, minWidth: 0 }}>
-          <Typography sx={{ fontWeight: 800, fontSize: 22, letterSpacing: '-0.01em', mb: 1 }}>{album.title}</Typography>
-          <Typography sx={{ fontWeight: 500, fontSize: 14, color: 'text.secondary', mb: 0.5 }}>{album.artist}</Typography>
-          <Typography sx={{ fontWeight: 400, fontSize: 12, color: 'text.secondary' }}>
-            {albumTracks.length} tracks • {album.year || 'Unknown year'}
-          </Typography>
-        </Box>
-      </Box>
-      <Box sx={{ px: 2, display: 'flex', flexDirection: 'column' }}>
-        {albumTracks.map((track, index) => (
-          <Box
-            key={track.id}
-            onClick={() => onPlayTrack(track.id)}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              p: 1,
-              pr: 2,
-              borderRadius: `${vinyl.radius.row}px`,
-              cursor: 'pointer',
-              transition: 'background-color 150ms',
-              '&:hover': {
-                bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)',
-                '& .more-btn': { opacity: 1 },
-              },
-              height: 52,
-              gap: 2,
-            }}
-          >
-            <Typography
-              sx={{
-                width: 30,
-                textAlign: 'center',
-                color: 'text.secondary',
-                fontSize: 13,
-                fontWeight: 500,
-              }}
-            >
-              {index + 1}
-            </Typography>
-            <Box sx={{ flexGrow: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-              <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap>
-                {track.title}
-              </Typography>
-              <Typography sx={{ fontWeight: 400, fontSize: 12, color: 'text.secondary' }} noWrap>
-                {track.artist}
-              </Typography>
-            </Box>
-            <IconButton
-              className="more-btn"
-              size="small"
-              onClick={(e) => e.stopPropagation()}
-              sx={{
-                opacity: 0,
-                transition: 'opacity 150ms',
-                color: 'text.secondary',
-                '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' },
-              }}
-            >
-              <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
-            </IconButton>
-            <Typography sx={{ color: 'text.secondary', fontSize: 12, minWidth: 40, textAlign: 'right' }}>
-              {formatDuration(track.duration)}
-            </Typography>
-          </Box>
-        ))}
-      </Box>
-    </Box>
+    <div className="page view-enter">
+      <PageHeader title="Albums" subtitle={plural(library.albums.length, 'album')}>
+        <FilterField value={filter} onChange={setFilter} placeholder="Filter albums" />
+        <SortButton value={sort} onChange={setSort} />
+      </PageHeader>
+      {!library.loaded ? (
+        <GridSkeleton />
+      ) : shown.length === 0 ? (
+        <div className="tl-empty">No albums match “{filter}”</div>
+      ) : scrollEl && shown.length > 60 ? (
+        <VirtuosoGrid
+          customScrollParent={scrollEl}
+          data={shown}
+          listClassName="card-grid"
+          increaseViewportBy={600}
+          computeItemKey={(_, a) => a.id}
+          itemContent={(_, album) => renderCard(album)}
+        />
+      ) : (
+        <div className="card-grid">
+          {shown.map((album) => (
+            <div key={album.id}>{renderCard(album)}</div>
+          ))}
+        </div>
+      )}
+    </div>
   );
-};
-
-interface AlbumsProps {
-  albums: Album[];
-  detailId?: number | null;
-  tracks: Track[];
-  onSelectAlbum: (id: number) => void;
-  onBack: () => void;
-  onPlayTrack: (id: number) => void;
 }
 
-export const Albums = ({ albums, detailId, tracks, onSelectAlbum, onBack, onPlayTrack }: AlbumsProps) => {
-  const [sortOption, setSortOption] = useSort('athu_sort_albums');
+function AlbumDetail({ albumId }: { albumId: number }) {
+  const { library, actions, navigate, playback } = useApp();
+  const { resolvedMode } = usePreferences();
+  const { openMenu } = useMenu();
+  const albumMenu = useAlbumMenu();
+  const album = library.albums.find((a) => a.id === albumId);
+  const palette = useArtworkPalette(album?.cover_art_data_url);
+  const hero = palette ? ambientFromPalette(palette, resolvedMode) : null;
 
-  const detailAlbum = useMemo(() => (detailId ? albums.find((a) => a.id === detailId) : null), [detailId, albums]);
+  const tracks = useMemo(() => library.tracks.filter((t) => t.album_id === albumId), [library.tracks, albumId]);
+  const ids = useMemo(() => tracks.map((t) => t.id), [tracks]);
+  const total = tracks.reduce((s, t) => s + t.duration, 0);
+  const moreByArtist = useMemo(
+    () => (album ? library.albums.filter((a) => a.artist_id === album.artist_id && a.id !== album.id) : []),
+    [library.albums, album],
+  );
+  const isThisPlaying = !!playback.currentTrack && playback.currentTrack.album_id === albumId;
 
-  const sortedAlbums = useMemo(() => sortItems(albums, sortOption), [albums, sortOption]);
-
-  if (detailAlbum) {
+  if (!album) {
     return (
-      <AlbumDetailsInternal album={detailAlbum} tracks={tracks} onBack={onBack} onPlayTrack={onPlayTrack} />
+      <div className="page">
+        <EmptyState icon="albums" title="Album Not Found" description="It may have been removed from your library.">
+          <button type="button" className="btn btn-gray" onClick={() => navigate('albums')}>
+            Back to Albums
+          </button>
+        </EmptyState>
+      </div>
     );
   }
 
   return (
-    <Box sx={{ width: '100%', pb: 10 }}>
-      <Box
-        sx={{
-          px: 4,
-          pt: 3,
-          pb: 2,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexShrink: 0,
-        }}
-      >
-        <Typography
-          sx={{
-            color: 'text.secondary',
-            fontWeight: 700,
-            letterSpacing: '0.05em',
-            textTransform: 'uppercase',
-            fontSize: 11,
-          }}
-        >
-          All Albums • {albums.length}
-        </Typography>
-        <LibrarySort value={sortOption} onChange={setSortOption} />
-      </Box>
-
-      <Box
-        sx={{
-          width: '100%',
-          p: 3,
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
-          gap: '20px',
-        }}
-      >
-        {sortedAlbums.map((album) => (
-          <Box
-            key={album.id}
-            onClick={() => onSelectAlbum(album.id)}
-            sx={{
-              display: 'flex',
-              flexDirection: 'column',
-              cursor: 'pointer',
-              transition: 'transform 300ms var(--spring, cubic-bezier(0.34, 1.56, 0.64, 1))',
-              '&:hover': { transform: 'scale(1.03)' },
-            }}
-          >
-            <Box
-              sx={{
-                width: '100%',
-                aspectRatio: '1 / 1',
-                borderRadius: '12px',
-                overflow: 'hidden',
-                mb: 1.5,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.08)',
-                position: 'relative',
-              }}
+    <div className="page view-enter" key={album.id}>
+      <div
+        className="hero-backdrop"
+        style={hero ? ({ '--hero-1': hero[0], '--hero-2': hero[1] } as React.CSSProperties) : undefined}
+      />
+      <div className="hero">
+        <div className="hero-art">
+          <Artwork src={album.cover_art_data_url} seed={album.title} icon="albums" radius={14} />
+        </div>
+        <div className="hero-meta">
+          <div className="t-eyebrow">Album</div>
+          <h1 className="hero-title">{album.title}</h1>
+          <button type="button" className="hero-artist" onClick={() => actions.showArtist(album.artist_id)}>
+            {album.artist}
+          </button>
+          <div className="hero-info">
+            {[album.year, plural(tracks.length, 'song'), formatTotalDuration(total)].filter(Boolean).join(' · ')}
+          </div>
+          <div className="hero-actions">
+            <button
+              type="button"
+              className="btn btn-filled btn-lg"
+              onClick={() => (isThisPlaying ? void playback.handleTogglePlayback() : actions.playList(ids, 0))}
+              disabled={!ids.length}
             >
-              <CoverArtImage
-                src={album.cover_art_data_url}
-                size="100%"
-                borderRadius="12px"
-                shadow
-              />
-            </Box>
-            <Typography sx={{ fontWeight: 700, fontSize: 14, lineHeight: 1.25, mb: 0.5 }} noWrap>
-              {album.title}
-            </Typography>
-            <Typography sx={{ fontWeight: 400, fontSize: 12, color: 'text.secondary', lineHeight: 1.3 }} noWrap>
-              {album.artist}
-            </Typography>
-          </Box>
-        ))}
-      </Box>
-    </Box>
+              <Icon name={isThisPlaying && playback.isPlaying ? 'pause' : 'play'} size={16} />
+              {isThisPlaying && playback.isPlaying ? 'Pause' : 'Play'}
+            </button>
+            <button type="button" className="btn btn-tinted btn-lg" onClick={() => actions.shuffleList(ids)} disabled={!ids.length}>
+              <Icon name="shuffle" size={17} /> Shuffle
+            </button>
+            <IconButton
+              icon="more"
+              label="More"
+              className="btn-gray"
+              style={{ background: 'var(--surface-2)' }}
+              onClick={(e) => openMenu(albumMenu(album), e.currentTarget)}
+            />
+          </div>
+        </div>
+      </div>
+
+      <TrackList tracks={tracks} variant="album" showHeader={false} />
+
+      {moreByArtist.length > 0 && (
+        <Shelf title={`More by ${album.artist}`} onSeeAll={() => actions.showArtist(album.artist_id)}>
+          {moreByArtist.map((a) => (
+            <MediaCard
+              key={a.id}
+              title={a.title}
+              subtitle={a.year ? String(a.year) : undefined}
+              art={<Artwork src={a.cover_art_data_url} seed={a.title} icon="albums" />}
+              onOpen={() => navigate('albums', a.id)}
+              onPlay={() => actions.playList(library.tracks.filter((t) => t.album_id === a.id).map((t) => t.id), 0)}
+              menu={() => albumMenu(a)}
+            />
+          ))}
+        </Shelf>
+      )}
+    </div>
   );
-};
+}

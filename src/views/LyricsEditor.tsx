@@ -1,445 +1,399 @@
-import { useState, useEffect } from 'react';
-import { 
-  Box, IconButton, Typography, Button, TextField, 
-  Tooltip, Snackbar, List, ListItem, ListItemButton,
-  CircularProgress, Alert, Skeleton
-} from '@mui/material';
-import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded';
-import ManageSearchRoundedIcon from '@mui/icons-material/ManageSearchRounded';
-import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
-import TimerRoundedIcon from '@mui/icons-material/TimerRounded';
-import AddRoundedIcon from '@mui/icons-material/AddRounded';
-import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
-import SearchIcon from '@mui/icons-material/Search';
-import LyricsIcon from '@mui/icons-material/Lyrics';
-import DownloadIcon from '@mui/icons-material/Download';
-import { useTheme } from '../lib/ThemeContext';
-import { invoke } from '@tauri-apps/api/core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useApp } from '../app/AppContext';
+import { Artwork } from '../components/Artwork';
+import { PageHeader } from '../components/Collections';
+import { EmptyState, IconButton } from '../components/Controls';
+import { Dialog } from '../components/Dialog';
+import { Icon } from '../components/Icon';
+import { useMenu } from '../components/Menu';
+import { useToast } from '../components/Toast';
+import { useActiveLyricIndex, useClockPosition, usePlaybackClock } from '../lib/clock';
+import { parseLrc, toLrc } from '../lib/lrc';
+import { sourceLabel } from '../lib/lyrics';
 
-interface LyricsLine {
+interface EditorLine {
   time: number | null;
   text: string;
 }
 
-interface SearchResult {
-  id: string;
-  artist: string;
-  title: string;
-  syncedLyrics: string;
-  plainLyrics: string;
-  matchConfidence: number;
-  source: string;
-}
-
-interface LyricsEditorProps {
-  currentTrack: { id: number, title: string, artist: string, file_path: string } | null;
-  playbackPosMs: number;
-  onBack: () => void;
-  onSeek: (posMs: number) => void;
-}
-
-const parseLRC = (lrc: string): LyricsLine[] => {
-  const lines: LyricsLine[] = [];
-  const rawLines = lrc.split('\n');
-  
-  for (const line of rawLines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    
-    // Match [mm:ss.xx]
-    const match = trimmed.match(/\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)/);
-    if (match) {
-      const mins = parseInt(match[1]);
-      const secs = parseInt(match[2]);
-      const msPart = match[3];
-      const ms = parseInt(msPart.padEnd(3, '0').slice(0, 3));
-      const time = (mins * 60 + secs) * 1000 + ms;
-      lines.push({ time, text: match[4].trim() });
-    } else if (!trimmed.startsWith('[')) {
-      lines.push({ time: null, text: trimmed });
-    }
-  }
-  return lines;
+const fmt = (ms: number) => {
+  const total = Math.max(0, ms);
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const cs = Math.floor((total % 1000) / 10);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 };
 
-const formatTime = (ms: number) => {
-  const totalSeconds = Math.floor(ms / 1000);
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
-  const mm = Math.floor((ms % 1000) / 10);
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${mm.toString().padStart(2, '0')}`;
+const fromRaw = (raw: string): EditorLine[] => {
+  const p = parseLrc(raw);
+  if (p.synced) return p.lines.map((l) => ({ time: l.time, text: l.text }));
+  return p.plain.map((text) => ({ time: null, text }));
 };
 
-const LyricsSearchSection = ({ currentTrack, onApplyLyrics }: { currentTrack: any, onApplyLyrics: (lyrics: string) => void }) => {
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+function LiveClock() {
+  const pos = useClockPosition();
+  return (
+    <span className="editor-clock" aria-label="Current position">
+      <Icon name="clock" size={14} strokeWidth={2} />
+      {fmt(pos)}
+    </span>
+  );
+}
+
+export function LyricsEditor() {
+  const { playback, back, lyrics: api, openLyricsSearch } = useApp();
+  const { toast } = useToast();
+  const { openMenu } = useMenu();
+  const clock = usePlaybackClock();
+  const track = playback.currentTrack;
+  const [lines, setLines] = useState<EditorLine[]>([]);
+  const [target, setTarget] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Load lyrics for the current song unless there are unsaved edits for it.
+  const loadedFor = useRef<number | null>(null);
+  useEffect(() => {
+    if (!track) return;
+    if (loadedFor.current === track.id && dirty) return;
+    const l = api.lyrics;
+    const next = l && l.status === 'found' ? fromRaw(l.raw) : [];
+    setLines(next);
+    setTarget(Math.max(0, next.findIndex((x) => x.time === null)));
+    setDirty(false);
+    loadedFor.current = track.id;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.id, api.lyrics]);
+
+  const edit = (fn: (prev: EditorLine[]) => EditorLine[]) => {
+    setLines(fn);
+    setDirty(true);
+  };
+
+  const stamp = useCallback(
+    (index: number) => {
+      const t = Math.max(0, Math.round(clock.now()));
+      setLines((prev) => prev.map((l, i) => (i === index ? { ...l, time: t } : l)));
+      setDirty(true);
+      setTarget((cur) => (index === cur ? Math.min(index + 1, lines.length - 1) : cur));
+    },
+    [clock, lines.length],
+  );
+
+  // Tap-to-sync: Enter stamps the highlighted line when focus isn't in a text field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.closest('[role="dialog"], .menu'))) return;
+      if (e.key === 'Enter' && lines.length > 0 && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        stamp(target);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [stamp, target, lines.length]);
 
   useEffect(() => {
-    if (currentTrack) {
-      setQuery(`${currentTrack.title} ${currentTrack.artist}`);
-    }
-  }, [currentTrack]);
+    listRef.current?.querySelector(`[data-line="${target}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [target]);
 
-  const handleSearch = async () => {
-    if (!query.trim()) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(
-        `https://lrclib.net/api/search?q=${encodeURIComponent(query)}`
-      );
-      if (!response.ok) throw new Error('Search failed');
-      const data = await response.json();
-      const mappedResults = data.map((item: any) => ({
-        id: item.id.toString(),
-        artist: item.artistName,
-        title: item.trackName,
-        syncedLyrics: item.syncedLyrics || '',
-        plainLyrics: item.plainLyrics || '',
-        matchConfidence: Math.round((item.score || 0) * 100),
-        source: 'LRCLIB',
-      }));
-      setResults(mappedResults);
-      if (mappedResults.length === 0) {
-        setError('No lyrics found for this search.');
-      }
-    } catch (err) {
-      setError('Could not connect to lyrics service. Check your connection.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <Box sx={{ mb: 4 }}>
-      <Typography variant="subtitle2" sx={{ mb: 1.5, fontWeight: 700, opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-        Download Lyrics
-      </Typography>
-
-      <Box sx={{ display: 'flex', gap: 1, mb: 2 }}>
-        <TextField
-          fullWidth
-          size="small"
-          placeholder="Artist – Title"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-          slotProps={{
-            input: {
-              startAdornment: <SearchIcon sx={{ mr: 1, color: 'text.secondary', fontSize: 18 }} />,
-            },
-          }}
-          sx={{
-            '& .MuiOutlinedInput-root': {
-              borderRadius: '10px',
-              backgroundColor: 'background.paper',
-              border: '1px solid',
-              borderColor: 'divider',
-              '& fieldset': { border: 'none' },
-            },
-          }}
-        />
-        <Button
-          variant="contained"
-          onClick={handleSearch}
-          disabled={loading || !query.trim()}
-          sx={{
-            borderRadius: '10px',
-            textTransform: 'none',
-            fontWeight: 600,
-            px: 3,
-            boxShadow: 'none',
-            '&:hover': { boxShadow: 'none' },
-          }}
-        >
-          {loading ? <CircularProgress size={20} color="inherit" /> : 'Search'}
-        </Button>
-      </Box>
-
-      {error && (
-        <Alert severity="info" sx={{ mb: 2, borderRadius: '10px', bgcolor: 'action.hover', border: 'none', '& .MuiAlert-icon': { color: 'primary.main' } }}>
-          {error}
-        </Alert>
-      )}
-
-      {loading ? (
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-          {[1, 2].map((i) => (
-            <Skeleton key={i} variant="rectangular" height={64} sx={{ borderRadius: '10px', opacity: 0.1 }} />
-          ))}
-        </Box>
-      ) : (
-        <List disablePadding>
-          {results.slice(0, 5).map((item) => (
-            <ListItemButton
-              key={item.id}
-              onClick={() => onApplyLyrics(item.syncedLyrics || item.plainLyrics)}
-              sx={{
-                borderRadius: '10px',
-                mb: 1,
-                backgroundColor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 2,
-                py: 1,
-                px: 2,
-                transition: 'all 0.2s',
-                '&:hover': {
-                  borderColor: 'primary.main',
-                  backgroundColor: 'background.paper',
-                  transform: 'translateY(-1px)',
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.05)',
-                },
-              }}
-            >
-              <Box sx={{ textAlign: 'center', minWidth: 32 }}>
-                <LyricsIcon sx={{ fontSize: 18, color: 'primary.main' }} />
-                <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, fontSize: 10, mt: 0.2 }}>
-                  {item.matchConfidence}%
-                </Typography>
-              </Box>
-
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-                  {item.title}
-                </Typography>
-                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }} noWrap>
-                  {item.artist} · {item.syncedLyrics ? 'Synced' : 'Plain'}
-                </Typography>
-              </Box>
-
-              <DownloadIcon sx={{ fontSize: 18, color: 'text.disabled' }} />
-            </ListItemButton>
-          ))}
-        </List>
-      )}
-    </Box>
+  const timed = useMemo(
+    () =>
+      lines
+        .map((l, i) => ({ t: l.time, i }))
+        .filter((x): x is { t: number; i: number } => x.t !== null)
+        .sort((a, b) => a.t - b.t),
+    [lines],
   );
-};
+  const timedLines = useMemo(() => timed.map((x) => ({ time: x.t })), [timed]);
+  const activeTimed = useActiveLyricIndex(timedLines, 0);
+  const currentIdx = activeTimed >= 0 ? timed[activeTimed]?.i ?? -1 : -1;
+  const outOfOrder = useMemo(() => {
+    let last = -1;
+    for (const l of lines) {
+      if (l.time === null) continue;
+      if (l.time < last) return true;
+      last = l.time;
+    }
+    return false;
+  }, [lines]);
 
-export const LyricsEditor = ({ currentTrack, playbackPosMs, onBack, onSeek }: LyricsEditorProps) => {
-  const [lyricsLines, setLyricsLines] = useState<LyricsLine[]>([]);
-  const [showSearch, setShowSearch] = useState(false);
-  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string }>({
-    open: false, message: ''
-  });
+  const serialize = () =>
+    toLrc(
+      lines.filter((l) => l.text.trim() || l.time !== null),
+      { title: track?.title, artist: track?.artist, album: track?.album, lengthSec: track?.duration },
+    );
 
-  const { theme } = useTheme();
-  const isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-
-  const handleStamp = (index: number) => {
-    setLyricsLines(prev => prev.map((line, i) => 
-      i === index ? { ...line, time: playbackPosMs } : line
-    ));
-  };
-
-  const handleSave = async () => {
-    const lrcContent = lyricsLines.map(line => {
-      if (line.time === null) return line.text;
-      return `[${formatTime(line.time)}] ${line.text}`;
-    }).join('\n');
-
+  const save = async () => {
+    if (!track) return;
+    setSaving(true);
     try {
-      if (currentTrack?.file_path) {
-        // Write LRC file alongside the audio file
-        const lrcPath = currentTrack.file_path.replace(/\.[^.]+$/, '.lrc');
-        await invoke('write_lrc_file', { path: lrcPath, content: lrcContent });
-        setSnackbar({ open: true, message: 'Lyrics saved successfully!' });
-      } else {
-        // No track loaded — log for now
-        console.log('LRC content:', lrcContent);
-        setSnackbar({ open: true, message: 'No track loaded — lyrics not saved to file' });
-      }
+      const { fileWritten } = await api.saveEdited(serialize(), track);
+      setDirty(false);
+      toast(fileWritten ? 'Lyrics saved — also written as a .lrc file next to the song' : 'Lyrics saved in Athu', { icon: 'save' });
     } catch (err) {
-      console.error('Failed to save lyrics:', err);
-      setSnackbar({ open: true, message: 'Failed to save lyrics. Check console for details.' });
+      console.error(err);
+      toast("Couldn't save lyrics", { icon: 'info' });
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteLine = (index: number) => {
-    setLyricsLines(prev => prev.filter((_, i) => i !== index));
+  const shiftAll = (delta: number) => edit((prev) => prev.map((l) => (l.time === null ? l : { ...l, time: Math.max(0, l.time + delta) })));
+
+  const applyRaw = (raw: string, message: string) => {
+    const parsed = fromRaw(raw);
+    edit(() => parsed);
+    setTarget(Math.max(0, parsed.findIndex((l) => l.time === null)));
+    toast(message);
   };
 
-  const applyLyrics = (lrc: string) => {
-    setLyricsLines(parseLRC(lrc));
-    setShowSearch(false);
-    setSnackbar({ open: true, message: 'Lyrics applied to editor' });
-  };
+  const moreMenu = (el: HTMLElement) =>
+    openMenu(
+      [
+        { heading: 'Timing' },
+        { label: 'Shift All 0.5 s Earlier', icon: 'chevronLeft', onSelect: () => shiftAll(-500) },
+        { label: 'Shift All 0.1 s Earlier', icon: 'chevronLeft', onSelect: () => shiftAll(-100) },
+        { label: 'Shift All 0.1 s Later', icon: 'chevronRight', onSelect: () => shiftAll(100) },
+        { label: 'Shift All 0.5 s Later', icon: 'chevronRight', onSelect: () => shiftAll(500) },
+        {
+          label: 'Sort Lines by Time',
+          icon: 'sort',
+          disabled: !outOfOrder,
+          onSelect: () =>
+            edit((prev) => {
+              const t = prev.filter((l) => l.time !== null).sort((a, b) => a.time! - b.time!);
+              return [...t, ...prev.filter((l) => l.time === null)];
+            }),
+        },
+        { label: 'Clear All Timings', icon: 'close', onSelect: () => edit((prev) => prev.map((l) => ({ ...l, time: null }))) },
+        { separator: true },
+        {
+          label: 'Copy as LRC',
+          icon: 'import',
+          onSelect: () =>
+            void navigator.clipboard
+              ?.writeText(serialize())
+              .then(() => toast('LRC copied to clipboard'))
+              .catch(() => toast("Couldn't access the clipboard", { icon: 'info' })),
+        },
+        {
+          label: 'Discard Changes',
+          icon: 'refresh',
+          disabled: !dirty,
+          onSelect: () => (api.lyrics && api.lyrics.status === 'found' ? applyRaw(api.lyrics.raw, 'Changes discarded') : edit(() => [])),
+        },
+      ],
+      el,
+    );
+
+  if (!track) {
+    return (
+      <div className="page view-enter">
+        <PageHeader title="Lyrics Editor" />
+        <EmptyState icon="pencil" title="Nothing Playing" description="Start a song, then come back here to write or sync its lyrics line by line." />
+      </div>
+    );
+  }
+
+  const timedCount = lines.filter((l) => l.time !== null).length;
+  const src = api.lyrics && api.lyrics.status === 'found' ? sourceLabel(api.lyrics) : null;
+  const searchOnline = () => openLyricsSearch({ track, onPick: (c) => applyRaw(c.raw, 'Lyrics loaded — review and Save') });
 
   return (
-    <Box sx={{ 
-      display: 'flex', 
-      flexDirection: 'column', 
-      height: '100%', 
-      width: '100%', 
-      bgcolor: 'background.default',
-      color: 'text.primary'
-    }}>
-      {/* Header */}
-      <Box sx={{ 
-        height: 56, 
-        display: 'flex', 
-        alignItems: 'center', 
-        px: 2, 
-        borderBottom: '1px solid', 
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        zIndex: 10
-      }}>
-        <IconButton size="small" onClick={onBack} sx={{ mr: 1 }}><ChevronLeftRoundedIcon /></IconButton>
-        <Typography sx={{ fontWeight: 700, fontSize: 15 }}>Lyrics Editor</Typography>
-        <Box sx={{ flexGrow: 1 }} />
-        <Button 
-          variant="contained" 
-          size="small" 
-          startIcon={<SaveRoundedIcon />} 
-          onClick={handleSave} 
-          disableElevation 
-          sx={{ borderRadius: '8px', textTransform: 'none', fontWeight: 600 }}
-        >
-          Save
-        </Button>
-      </Box>
+    <div className="page view-enter" style={{ maxWidth: 1000 }}>
+      <PageHeader
+        title="Lyrics Editor"
+        subtitle={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, maxWidth: '100%' }}>
+            <Artwork src={track.cover_art_data_url} seed={track.album} size={22} radius={5} />
+            <span className="truncate">
+              {track.title} — {track.artist}
+              {src ? ` · from ${src}` : ''}
+            </span>
+          </span>
+        }
+      >
+        <button type="button" className="btn btn-gray" onClick={back}>
+          Done
+        </button>
+        <button type="button" className="btn btn-filled" onClick={() => void save()} disabled={saving || lines.length === 0 || (!dirty && api.lyrics?.source === 'edited')}>
+          <Icon name="save" size={16} /> {saving ? 'Saving…' : dirty || api.lyrics?.source !== 'edited' ? 'Save' : 'Saved'}
+        </button>
+      </PageHeader>
 
-      {/* Main Content */}
-      <Box sx={{ flexGrow: 1, overflowY: 'auto', p: 3 }}>
-        
-        {/* Search Toggle / Section */}
-        {!showSearch ? (
-          <Box sx={{ mb: 4, p: 2, borderRadius: '12px', bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Box>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>Missing lyrics?</Typography>
-              <Typography variant="caption" color="text.secondary">Search and download from online services</Typography>
-            </Box>
-            <Button 
-              variant="outlined" 
-              size="small" 
-              startIcon={<ManageSearchRoundedIcon />} 
-              onClick={() => setShowSearch(true)}
-              sx={{ borderRadius: '8px', textTransform: 'none' }}
-            >
-              Search Online
-            </Button>
-          </Box>
-        ) : (
-          <Box sx={{ mb: 4, position: 'relative' }}>
-            <Button 
-              size="small" 
-              onClick={() => setShowSearch(false)}
-              sx={{ position: 'absolute', top: -30, right: 0, textTransform: 'none', fontSize: 12 }}
-            >
-              Close Search
-            </Button>
-            <LyricsSearchSection currentTrack={currentTrack} onApplyLyrics={applyLyrics} />
-          </Box>
+      <div className="editor-toolbar">
+        <LiveClock />
+        <IconButton icon={playback.isPlaying ? 'pause' : 'play'} label={playback.isPlaying ? 'Pause' : 'Play'} onClick={() => void playback.handleTogglePlayback()} />
+        <IconButton icon="rewind" label="Back 5 seconds" onClick={() => void playback.handleSeek(Math.max(0, clock.now() - 5000))} />
+        <span className="spacer" />
+        <span className={`chip ${timedCount === lines.length && lines.length ? 'is-accent' : ''}`}>
+          {timedCount}/{lines.length} synced
+        </span>
+        {outOfOrder && (
+          <span className="chip" style={{ color: 'var(--danger)' }}>
+            Out of order
+          </span>
         )}
+        <button type="button" className="btn btn-gray btn-sm" onClick={() => setPasteOpen(true)}>
+          <Icon name="import" size={15} /> Paste
+        </button>
+        <button type="button" className="btn btn-gray btn-sm" onClick={searchOnline}>
+          <Icon name="globe" size={15} /> Search Online
+        </button>
+        <button type="button" className="btn btn-tinted btn-sm" onClick={() => stamp(target)} disabled={!lines.length} title="Stamp the highlighted line (Enter)">
+          <Icon name="timer" size={15} /> Stamp Line
+          <kbd style={{ height: 18, minWidth: 18, background: 'transparent', boxShadow: 'none', color: 'inherit' }}>↵</kbd>
+        </button>
+        <IconButton icon="more" label="More" onClick={(e) => moreMenu(e.currentTarget)} />
+      </div>
 
-        {/* Editor Area */}
-        <Box sx={{ display: 'flex', alignItems: 'center', mb: 2, justifyContent: 'space-between' }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 700, opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Editor Area
-          </Typography>
-          <Typography variant="caption" sx={{ color: 'primary.main', fontWeight: 700, fontFamily: 'monospace' }}>
-            {formatTime(playbackPosMs)}
-          </Typography>
-        </Box>
-
-        <List sx={{ width: '100%', p: 0 }}>
-          {lyricsLines.map((line, idx) => (
-            <ListItem 
-              key={idx} 
-              disablePadding
-              sx={{ 
-                borderRadius: '10px', 
-                mb: 0.5,
-                bgcolor: playbackPosMs >= (line.time || 0) && playbackPosMs < (lyricsLines[idx+1]?.time || Infinity) 
-                  ? (isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)') : 'transparent',
-                transition: 'background-color 0.2s'
-              }}
-            >
-                <Box sx={{ display: 'flex', alignItems: 'center', width: '100%', gap: 2, py: 0.5, px: 1 }}>
-                  <Typography 
-                    sx={{ 
-                      fontFamily: 'monospace', 
-                      fontSize: 12, 
-                      minWidth: 85, 
-                      color: line.time !== null ? 'primary.main' : 'text.disabled',
-                      cursor: line.time !== null ? 'pointer' : 'default',
-                      fontWeight: line.time !== null ? 700 : 400
-                    }}
-                    onClick={() => line.time !== null && onSeek(line.time)}
-                  >
-                    {line.time !== null ? `[${formatTime(line.time)}]` : '[--:--.--]'}
-                  </Typography>
-                  
-                  <TextField 
-                    fullWidth 
-                    variant="standard" 
-                    placeholder="Lyric line..."
-                    value={line.text} 
-                    slotProps={{
-                      input: {
-                        disableUnderline: true,
-                      },
-                    }}
-                    onChange={(e) => {
-                      const newLines = [...lyricsLines];
-                      newLines[idx].text = e.target.value;
-                      setLyricsLines(newLines);
-                    }}
-                    sx={{ 
-                      '& input': { 
-                        fontSize: 14, 
-                        py: 1,
-                        fontWeight: playbackPosMs >= (line.time || 0) && playbackPosMs < (lyricsLines[idx+1]?.time || Infinity) ? 600 : 400
-                      } 
+      {lines.length === 0 ? (
+        <EmptyState icon="lyrics" title="Start Writing" description="Add lines by hand, paste lyrics you already have, or search the online database.">
+          <button type="button" className="btn btn-filled" onClick={() => edit(() => [{ time: null, text: '' }])}>
+            <Icon name="plus" size={15} /> Add First Line
+          </button>
+          <button type="button" className="btn btn-gray" onClick={searchOnline}>
+            <Icon name="globe" size={15} /> Search Online
+          </button>
+        </EmptyState>
+      ) : (
+        <>
+          <p className="t-footnote faint" style={{ margin: '0 0 10px 4px' }}>
+            Play the song and press <kbd>↵</kbd> as each highlighted line begins. Click a timestamp to jump there.
+          </p>
+          <div ref={listRef}>
+            {lines.map((line, idx) => (
+              <div
+                key={idx}
+                data-line={idx}
+                className={`editor-line ${idx === currentIdx ? 'is-current' : ''} ${idx === target ? 'is-target' : ''}`}
+                onClick={() => setTarget(idx)}
+              >
+                <button
+                  type="button"
+                  className={`editor-time ${line.time !== null ? 'is-set' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (line.time !== null) void playback.handleSeek(line.time);
+                    else stamp(idx);
+                  }}
+                  title={line.time !== null ? 'Jump here' : 'Stamp current time'}
+                >
+                  {line.time !== null ? fmt(line.time) : '--:--.--'}
+                </button>
+                <input
+                  className="editor-input"
+                  value={line.text}
+                  placeholder={line.time !== null ? '(instrumental break)' : 'Lyric line…'}
+                  onFocus={() => setTarget(idx)}
+                  onChange={(e) => edit((prev) => prev.map((l, i) => (i === idx ? { ...l, text: e.target.value } : l)))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      edit((prev) => [...prev.slice(0, idx + 1), { time: null, text: '' }, ...prev.slice(idx + 1)]);
+                      window.setTimeout(() => listRef.current?.querySelector<HTMLInputElement>(`[data-line="${idx + 1}"] input`)?.focus(), 0);
+                    } else if (e.key === 'Backspace' && !line.text && lines.length > 1) {
+                      e.preventDefault();
+                      edit((prev) => prev.filter((_, i) => i !== idx));
+                      window.setTimeout(() => listRef.current?.querySelector<HTMLInputElement>(`[data-line="${Math.max(0, idx - 1)}"] input`)?.focus(), 0);
+                    }
+                  }}
+                />
+                <div className="editor-actions">
+                  <IconButton
+                    icon="timer"
+                    label="Stamp current time"
+                    size="sm"
+                    iconSize={15}
+                    noTip
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      stamp(idx);
                     }}
                   />
+                  <IconButton
+                    icon="chevronLeft"
+                    label="0.1 s earlier"
+                    size="sm"
+                    iconSize={14}
+                    noTip
+                    disabled={line.time === null}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      edit((prev) => prev.map((l, i) => (i === idx && l.time !== null ? { ...l, time: Math.max(0, l.time - 100) } : l)));
+                    }}
+                  />
+                  <IconButton
+                    icon="chevronRight"
+                    label="0.1 s later"
+                    size="sm"
+                    iconSize={14}
+                    noTip
+                    disabled={line.time === null}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      edit((prev) => prev.map((l, i) => (i === idx && l.time !== null ? { ...l, time: l.time + 100 } : l)));
+                    }}
+                  />
+                  <IconButton
+                    icon="trash"
+                    label="Delete line"
+                    size="sm"
+                    iconSize={15}
+                    noTip
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      edit((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
+            <button type="button" className="editor-add" onClick={() => edit((prev) => [...prev, { time: null, text: '' }])}>
+              <Icon name="plus" size={16} /> Add Line
+            </button>
+          </div>
+        </>
+      )}
 
-                  <Tooltip title="Stamp current time">
-                    <IconButton size="small" onClick={() => handleStamp(idx)} sx={{ color: 'text.secondary' }}>
-                      <TimerRoundedIcon sx={{ fontSize: 18 }} />
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip title="Delete line">
-                    <IconButton size="small" onClick={() => handleDeleteLine(idx)} sx={{ color: 'text.secondary', '&:hover': { color: '#E05C5C' } }}>
-                      <DeleteRoundedIcon sx={{ fontSize: 16 }} />
-                    </IconButton>
-                  </Tooltip>
-                </Box>
-            </ListItem>
-          ))}
-          
-          <Button 
-            fullWidth 
-            startIcon={<AddRoundedIcon />} 
-            onClick={() => setLyricsLines([...lyricsLines, { time: null, text: '' }])}
-            sx={{ 
-              mt: 2, 
-              py: 1.5,
-              borderRadius: '10px',
-              border: '1px dashed', 
-              borderColor: 'divider',
-              textTransform: 'none',
-              color: 'text.secondary',
-              '&:hover': { borderColor: 'primary.main', color: 'primary.main', bgcolor: 'transparent' }
-            }}
-          >
-            Add New Line
-          </Button>
-        </List>
-      </Box>
-
-      <Snackbar 
-        open={snackbar.open} 
-        autoHideDuration={3000} 
-        onClose={() => setSnackbar({ ...snackbar, open: false })} 
-        message={snackbar.message} 
-      />
-    </Box>
+      <PasteDialog open={pasteOpen} onClose={() => setPasteOpen(false)} onApply={(text) => applyRaw(text, 'Lyrics imported — review and Save')} />
+    </div>
   );
-};
+}
+
+function PasteDialog({ open, onClose, onApply }: { open: boolean; onClose: () => void; onApply: (text: string) => void }) {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    if (open) setText('');
+  }, [open]);
+  return (
+    <Dialog open={open} onClose={onClose} label="Paste Lyrics" width={560}>
+      <div className="dialog-icon">
+        <Icon name="import" size={24} />
+      </div>
+      <div className="dialog-title">Paste Lyrics</div>
+      <p className="dialog-desc">Paste plain lyrics (one line per row) or a full LRC file with timestamps.</p>
+      <textarea className="textarea" data-autofocus value={text} onChange={(e) => setText(e.target.value)} placeholder={'[00:12.30] First line\n[00:16.10] Second line'} rows={10} />
+      <div className="dialog-actions">
+        <button type="button" className="btn btn-gray" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-filled"
+          disabled={!text.trim()}
+          onClick={() => {
+            onApply(text);
+            onClose();
+          }}
+        >
+          Import
+        </button>
+      </div>
+    </Dialog>
+  );
+}

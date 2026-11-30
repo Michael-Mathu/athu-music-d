@@ -1,0 +1,421 @@
+/* ==========================================================================
+   Immersive Now Playing
+   ========================================================================== */
+
+.np {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  background: #0b0b0e;
+  overflow: hidden;
+  isolation: isolate;
+  animation: np-in var(--dur-4) var(--ease-out) both;
+  --np-1: #3a2f5c;
+  --np-2: #1f3b5a;
+  --np-3: #4a2a3a;
+}
+.np.is-leaving {
+  animation: np-out var(--dur-3) var(--ease-in-out) both;
+}
+@keyframes np-in {
+  from {
+    opacity: 0;
+    transform: translateY(4%) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes np-out {
+  to {
+    opacity: 0;
+    transform: translateY(4%) scale(0.985);
+  }
+}
+
+/* Backdrop: blurred artwork + drifting color fields ---------------------- */
+.np-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+}
+.np-backdrop-art {
+  position: absolute;
+  inset: -15%;
+  background-size: cover;
+  background-position: center;
+  filter: blur(90px) saturate(1.8) brightness(0.85);
+  opacity: 0.8;
+  transform: scale(1.2);
+  transition: background-image var(--dur-5);
+}
+.np-blob {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  opacity: 0.55;
+  mix-blend-mode: screen;
+  will-change: transform;
+}
+.np-blob.b1 {
+  top: -25vmax;
+  left: -20vmax;
+  background: radial-gradient(circle, var(--np-1), transparent 62%);
+  animation: np-drift-1 26s var(--ease-in-out) infinite alternate;
+}
+.np-blob.b2 {
+  bottom: -30vmax;
+  right: -20vmax;
+  background: radial-gradient(circle, var(--np-2), transparent 62%);
+  animation: np-drift-2 32s var(--ease-in-out) infinite alternate;
+}
+.np-blob.b3 {
+  top: 20%;
+  left: 30%;
+  width: 55vmax;
+  height: 55vmax;
+  background: radial-gradient(circle, var(--np-3), transparent 62%);
+  animation: np-drift-3 38s var(--ease-in-out) infinite alternate;
+}
+.np.is-paused .np-blob {
+  animation-play-state: paused;
+}
+@keyframes np-drift-1 {
+  to {
+    transform: translate(18vmax, 14vmax) scale(1.15);
+  }
+}
+@keyframes np-drift-2 {
+  to {
+    transform: translate(-22vmax, -10vmax) scale(1.2);
+  }
+}
+@keyframes np-drift-3 {
+  to {
+    transform: translate(-16vmax, 12vmax) scale(0.85);
+  }
+}
+.np-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 100% at 50% 0%, rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.45)),
+    rgba(0, 0, 0, 0.18);
+}
+
+/* Top bar ---------------------------------------------------------------- */
+.np-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 60px;
+  padding: 0 20px;
+  flex: none;
+}
+[data-platform='mac'] .np-top {
+  padding-left: 92px;
+}
+[data-platform='windows'] .np-top,
+[data-platform='linux'] .np-top {
+  padding-right: calc(20px + var(--caption-w));
+}
+.np-top .np-drag {
+  flex: 1;
+  align-self: stretch;
+}
+.np .icon-btn {
+  color: rgba(255, 255, 255, 0.78);
+}
+.np .icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.np .icon-btn.is-toggled {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+.np .icon-btn.is-active {
+  color: #fff;
+}
+.np-pill {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+/* Body ------------------------------------------------------------------- */
+.np-body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 5vw;
+  padding: 0 6vw 5vh;
+}
+.np.no-panel .np-body {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.np-left {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: min(500px, 50vh);
+  justify-self: end;
+}
+.np.no-panel .np-left {
+  justify-self: center;
+}
+.np-art {
+  width: 100%;
+  transition: transform 700ms var(--ease-soft-spring);
+  transform-origin: center;
+}
+.np-art .art {
+  --art-r: 18px;
+  width: 100%;
+  box-shadow: 0 40px 90px -24px rgba(0, 0, 0, 0.75), 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+.np.is-paused .np-art {
+  transform: scale(0.88);
+}
+.np-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 3.5vh;
+}
+.np-meta-text {
+  flex: 1;
+  min-width: 0;
+}
+.np-title {
+  font: 700 clamp(19px, 2.2vw, 26px) / 1.2 var(--font-display);
+  letter-spacing: -0.02em;
+}
+.np-artist {
+  display: block;
+  margin-top: 4px;
+  max-width: 100%;
+  font: 500 clamp(15px, 1.6vw, 19px) / 1.25 var(--font-display);
+  color: rgba(255, 255, 255, 0.62);
+  text-align: left;
+}
+button.np-artist:hover {
+  color: #fff;
+}
+.np-scrub {
+  margin-top: 22px;
+}
+.np-scrub .slider {
+  height: 20px;
+}
+.np-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font: 600 11.5px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.5);
+}
+.np-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2.5vh;
+  padding: 0 6px;
+}
+.np-transport .np-main-btn {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  color: #fff;
+  transition: transform var(--dur-2) var(--ease-spring), background-color var(--dur-2);
+}
+.np-transport .np-main-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.np-transport .np-main-btn:active {
+  transform: scale(0.88);
+}
+.np-transport .np-play {
+  width: 76px;
+  height: 76px;
+}
+.np-volume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2.5vh;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+/* Right panel ------------------------------------------------------------ */
+.np-right {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  max-width: 620px;
+  width: 100%;
+  animation: rise-in var(--dur-4) var(--ease-out) both;
+}
+.np-right .lyrics-scroller {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 80%, transparent);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 80%, transparent);
+}
+.np-right .lyrics {
+  padding: 34vh 12px 50vh;
+}
+.np-right .lyrics-line {
+  font-size: clamp(24px, 2.6vw, 36px);
+  line-height: 1.24;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #fff;
+  opacity: 0.28;
+  padding: 10px 14px;
+  margin: 0 -14px;
+  width: calc(100% + 28px);
+}
+.np-right .lyrics-line.is-active {
+  opacity: 1;
+}
+.np-right .lyrics-line:hover {
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 0.7;
+}
+.np-right .lyrics.is-plain .lyrics-line {
+  font-size: clamp(18px, 1.8vw, 24px);
+  opacity: 0.85;
+}
+.np-right .lyrics-credit {
+  color: rgba(255, 255, 255, 0.45);
+}
+.np-right .empty-title,
+.np-right .empty-desc {
+  color: #fff;
+}
+.np-right .empty-desc {
+  opacity: 0.65;
+}
+.np-right .empty-icon {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.np-right .queue {
+  height: 100%;
+  overflow-y: auto;
+  padding: 2vh 0 6vh;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 90%, transparent);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 90%, transparent);
+}
+.np-right .queue-row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.np-right .queue-row.is-now {
+  background: rgba(255, 255, 255, 0.12);
+}
+.np-right .tl-sub,
+.np-right .tl-dur {
+  color: rgba(255, 255, 255, 0.55);
+}
+.np-right .tl-title {
+  color: #fff;
+}
+.np-right .queue-heading {
+  color: #fff;
+}
+.np-right .btn-gray {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+@media (max-width: 900px) {
+  .np-body {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+  .np-right {
+    display: none;
+  }
+  .np-left {
+    justify-self: center;
+  }
+}
+
+/* Lyrics 2.1 in the immersive player */
+.np-right .lyrics {
+  --lyric-on: #fff;
+  --lyric-off: rgba(255, 255, 255, 0.3);
+}
+.np-right .lyrics-tools {
+  top: 1vh;
+  right: 0;
+}
+.np .lyrics-tools .icon-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.np .lyrics-offset {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.np .lyrics-return {
+  bottom: 9vh;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.np .lyrics-note {
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+}
+.np .lyrics-note .btn-plain {
+  color: #fff;
+}
+.np-right .lyrics-gap i {
+  width: 15px;
+  height: 15px;
+}
+.np-right .lyrics-gap.is-active {
+  height: 64px;
+}
+.np-right .lyrics-line.is-past {
+  opacity: 0.2;
+}
+.np-right .lyrics-skeleton {
+  height: 32px;
+  opacity: 0.35;
+}
+.np-right .lyrics.size-small .lyrics-line {
+  font-size: clamp(20px, 2.1vw, 28px);
+}
+.np-right .lyrics.size-large .lyrics-line {
+  font-size: clamp(28px, 3.2vw, 46px);
+}
+.np-right .lyrics.is-plain.size-small .lyrics-line {
+  font-size: clamp(16px, 1.5vw, 20px);
+}
+.np-right .lyrics.is-plain.size-large .lyrics-line {
+  font-size: clamp(22px, 2.2vw, 30px);
+}
+.np-right .lyrics-state {
+  justify-content: center;
+}

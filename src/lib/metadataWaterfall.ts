@@ -1,8 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { call } from './tauri';
 import { getCached, setCached } from './metadata';
-
-// --- Interfaces ---
 
 export interface ArtistMeta {
   image_url: string | null;
@@ -11,46 +9,66 @@ export interface ArtistMeta {
   source: string;
 }
 
-// --- Waterfall Command ---
-// Cache key uses 'artist-info-v7d' prefix to leverage the 7-day TTL
+/* In-memory layer on top of the localStorage cache so many components asking
+   for the same artist (grid + hero + search) only trigger one backend call. */
+const memory = new Map<string, ArtistMeta | null>();
+const inflight = new Map<string, Promise<ArtistMeta | null>>();
+
 export const fetchArtistInfo = async (artistName: string): Promise<ArtistMeta | null> => {
   if (!artistName || artistName === 'Unknown Artist') return null;
+  if (memory.has(artistName)) return memory.get(artistName) ?? null;
+  const pending = inflight.get(artistName);
+  if (pending) return pending;
 
   const cacheKey = `artist-info-v7d-${artistName}`;
   const cached = getCached<ArtistMeta>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const result = await invoke<ArtistMeta>("fetch_artist_info", { artistName });
-    if (result) {
-      setCached(cacheKey, result);
-      return result;
-    }
-    return null;
-  } catch (err) {
-    console.error("Waterfall fetch failed:", err);
-    return null;
+  if (cached) {
+    memory.set(artistName, cached);
+    return cached;
   }
+
+  const p = call<ArtistMeta>('fetch_artist_info', { artistName })
+    .then((result) => {
+      const value = result ?? null;
+      memory.set(artistName, value);
+      if (value) setCached(cacheKey, value);
+      return value;
+    })
+    .catch(() => {
+      memory.set(artistName, null);
+      return null;
+    })
+    .finally(() => inflight.delete(artistName));
+  inflight.set(artistName, p);
+  return p;
 };
 
-// --- Hooks ---
-
-export const useArtistMetadata = (artistName: string) => {
-  const [data, setData] = useState<ArtistMeta | null>(null);
-  const [loading, setLoading] = useState(true);
+export const useArtistMetadata = (artistName: string | null | undefined) => {
+  const [data, setData] = useState<ArtistMeta | null>(() => (artistName ? memory.get(artistName) ?? null : null));
+  const [loading, setLoading] = useState<boolean>(() => !!artistName && !memory.has(artistName));
 
   useEffect(() => {
+    if (!artistName) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      const meta = await fetchArtistInfo(artistName);
+    if (memory.has(artistName)) {
+      setData(memory.get(artistName) ?? null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    void fetchArtistInfo(artistName).then((meta) => {
       if (!cancelled) {
         setData(meta);
         setLoading(false);
       }
+    });
+    return () => {
+      cancelled = true;
     };
-    void load();
-    return () => { cancelled = true; };
   }, [artistName]);
 
   return { data, loading };

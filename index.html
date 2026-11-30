@@ -1,11 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/src/assets/logo.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Athu Music D</title>
-
+    <meta name="color-scheme" content="dark light" />
+    <title>Athu Music</title>
+    <style>
+      /* Paint the window background before the app boots (no white flash) */
+      html { background: #09090c; }
+      html[data-theme='light'] { background: #f2f2f6; }
+    </style>
+    <script>
+      try {
+        var p = JSON.parse(localStorage.getItem('athu-prefs-v2') || '{}');
+        var t = p.theme || 'dark';
+        if (t === 'system') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
   </head>
 
   <body>

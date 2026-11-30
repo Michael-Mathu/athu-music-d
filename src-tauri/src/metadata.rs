@@ -66,9 +66,12 @@ pub fn fetch_track_lyrics(
         raw_lrc.clone()
     };
 
-    let stored_path = write_lrc_sidecar(&track.file_path, &raw_lrc)
-        .map(|path| path.to_string_lossy().to_string());
-    let embedded = try_embed_mp3_lyrics(&track.file_path, &plain_text, &lines).unwrap_or(false);
+    // Automatic lookups never modify the user's music files. Writing a sidecar or embedding
+    // lyrics is an explicit user action (see `write_lrc_file` / `embed_track_lyrics`).
+    // Note: `try_embed_mp3_lyrics` builds a fresh ID3v2 tag, which would replace the file's
+    // existing tags (title, artist, artwork), so it must not run implicitly.
+    let stored_path: Option<String> = None;
+    let embedded = false;
 
     let payload = database::LyricsPayload {
         track_id,

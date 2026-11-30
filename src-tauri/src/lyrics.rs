@@ -100,6 +100,15 @@ pub async fn download_and_embed_lyrics(
     })
 }
 
+/// Embeds lyrics text (plain or LRC) into the audio file's existing tag, preserving all other
+/// tag fields. Supports MP3 (ID3v2 USLT) and FLAC (Vorbis `LYRICS`).
+#[tauri::command]
+pub async fn embed_track_lyrics(file_path: String, content: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || embed_lyrics_metadata(&file_path, &content))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn save_lrc_sidecar(file_path: &str, content: &str) -> Option<String> {
     let path = Path::new(file_path);
     let lrc_path = path.with_extension("lrc");

@@ -1,52 +1,75 @@
-import { invoke } from "@tauri-apps/api/core";
-import { open } from '@tauri-apps/plugin-dialog';
-import type { Album, AlbumArtPayload, Artist, ArtistBioPayload, LyricsPayload, Playlist, PlaylistTrack, Track } from "../types/library";
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { isTauri } from './platform';
+import type {
+  Album,
+  AlbumArtPayload,
+  Artist,
+  ArtistBioPayload,
+  LyricsPayload,
+  Playlist,
+  PlaylistTrack,
+  Track,
+} from '../types/library';
+
+type Args = Record<string, unknown> | undefined;
+
+/* In a plain browser (vite dev without Tauri) we fall back to an in-memory demo
+   library so the interface can be designed, previewed and tested anywhere. */
+let mockModule: Promise<typeof import('./mock')> | null = null;
+const loadMock = () => (mockModule ??= import('./mock'));
+
+export async function call<T>(cmd: string, args?: Args): Promise<T> {
+  if (isTauri) return tauriInvoke<T>(cmd, args);
+  const mock = await loadMock();
+  return mock.mockInvoke<T>(cmd, args);
+}
 
 export const openDirectory = async (): Promise<string | null> => {
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: 'Select Music Folder'
-  });
-  return selected as string | null;
+  if (!isTauri) {
+    const mock = await loadMock();
+    return mock.mockPickFolder();
+  }
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({ directory: true, multiple: false, title: 'Choose your music folder' });
+  return (selected as string | null) ?? null;
 };
 
-export const listTracks = () => invoke<Track[]>("list_tracks");
-export const listAlbums = () => invoke<Album[]>("list_albums");
-export const listArtists = () => invoke<Artist[]>("list_artists");
-export const listPlaylists = () => invoke<Playlist[]>("list_playlists");
-export const listPlaylistTracks = (playlistId: number) => invoke<PlaylistTrack[]>("list_playlist_tracks", { playlistId });
-export const createPlaylist = (name: string) => invoke<Playlist>("create_playlist", { name });
-export const deletePlaylist = (playlistId: number) => invoke<void>("delete_playlist", { playlistId });
-export const addTrackToPlaylist = (playlistId: number, trackId: number) => invoke<void>("add_track_to_playlist", { playlistId, trackId });
-export const removeTrackFromPlaylist = (playlistId: number, trackId: number) => invoke<void>("remove_track_from_playlist", { playlistId, trackId });
-export const scanLocalFiles = (dir: string) => invoke<string>("scan_local_files", { dir });
-export const playAudio = (path: string) => invoke<void>("play_audio", { path });
-export const pauseAudio = () => invoke<void>("pause_audio");
-export const resumeAudio = () => invoke<void>("resume_audio");
-export const setVolume = (volume: number) => invoke<void>("set_volume", { volume });
-export const getPlaybackPosMs = () => invoke<number>("get_playback_pos_ms");
-export const seekPlaybackMs = (posMs: number) => invoke<void>("seek_playback_ms", { posMs });
-export const fetchTrackLyrics = (trackId: number) => invoke<LyricsPayload>("fetch_track_lyrics", { trackId });
-export const fetchArtistBio = (artistId: number) => invoke<ArtistBioPayload>("fetch_artist_bio", { artistId });
-export const fetchAlbumArt = (albumId: number) => invoke<AlbumArtPayload>("fetch_album_art", { albumId });
-export const updateOsMetadata = (title: string, artist: string, album: string, durationMs: number, isPlaying: boolean) => invoke<void>("update_os_metadata", { title, artist, album, durationMs, isPlaying });
+export const listTracks = () => call<Track[]>('list_tracks');
+export const listAlbums = () => call<Album[]>('list_albums');
+export const listArtists = () => call<Artist[]>('list_artists');
+export const listPlaylists = () => call<Playlist[]>('list_playlists');
+export const listPlaylistTracks = (playlistId: number) => call<PlaylistTrack[]>('list_playlist_tracks', { playlistId });
+export const createPlaylist = (name: string) => call<Playlist>('create_playlist', { name });
+export const deletePlaylist = (playlistId: number) => call<void>('delete_playlist', { playlistId });
+export const addTrackToPlaylist = (playlistId: number, trackId: number) =>
+  call<void>('add_track_to_playlist', { playlistId, trackId });
+export const removeTrackFromPlaylist = (playlistId: number, trackId: number) =>
+  call<void>('remove_track_from_playlist', { playlistId, trackId });
+export const scanLocalFiles = (dir: string) => call<string>('scan_local_files', { dir });
+export const playAudio = (path: string) => call<void>('play_audio', { path });
+export const pauseAudio = () => call<void>('pause_audio');
+export const resumeAudio = () => call<void>('resume_audio');
+export const setVolume = (volume: number) => call<void>('set_volume', { volume });
+export const getPlaybackPosMs = () => call<number>('get_playback_pos_ms');
+export const seekPlaybackMs = (posMs: number) => call<void>('seek_playback_ms', { posMs });
+export const fetchTrackLyrics = (trackId: number) => call<LyricsPayload>('fetch_track_lyrics', { trackId });
+export const fetchArtistBio = (artistId: number) => call<ArtistBioPayload>('fetch_artist_bio', { artistId });
+export const fetchAlbumArt = (albumId: number) => call<AlbumArtPayload>('fetch_album_art', { albumId });
+export const updateOsMetadata = (title: string, artist: string, album: string, durationMs: number, isPlaying: boolean) =>
+  call<void>('update_os_metadata', { title, artist, album, durationMs, isPlaying });
+export const writeLrcFile = (path: string, content: string) => call<void>('write_lrc_file', { path, content });
 
 export const downloadAndEmbedLyrics = (
-    trackId: number,
-    artist: string,
-    title: string,
-    filePath: string,
-    album?: string,
-    duration?: number
-) => invoke<any>("download_and_embed_lyrics", { trackId, artist, title, album, duration, filePath });
-
+  trackId: number,
+  artist: string,
+  title: string,
+  filePath: string,
+  album?: string,
+  duration?: number,
+) => call<unknown>('download_and_embed_lyrics', { trackId, artist, title, album, duration, filePath });
 
 /**
- * High-DPI Cover Art Caching
- * @param trackId Unique track identifier
- * @param coverPath Absolute path to the original cover image
- * @returns Promise resolving to the local file path of the 300x300 thumbnail
+ * High-DPI cover art caching (300x300 thumbnails generated by the Rust side).
  */
-export const getCoverThumbnail = (trackId: string, coverPath: string) => 
-    invoke<string>("get_cover_thumbnail", { trackId, coverPath });
+export const getCoverThumbnail = (trackId: string, coverPath: string) =>
+  call<string>('get_cover_thumbnail', { trackId, coverPath });

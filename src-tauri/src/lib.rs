@@ -19,7 +19,7 @@ pub struct AppState {
 // Re-export commands from modules
 use crate::thumbnail_cache::get_cover_thumbnail;
 use crate::mpris_smtc::update_os_metadata;
-use crate::lyrics::download_and_embed_lyrics;
+use crate::lyrics::{download_and_embed_lyrics, embed_track_lyrics};
 
 #[tauri::command]
 async fn scan_local_files(dir: String, state: State<'_, database::DbState>) -> Result<String, String> {
@@ -96,6 +96,66 @@ fn remove_track_from_playlist(
 ) -> Result<(), String> {
     let conn = state.conn.lock().unwrap();
     database::remove_track_from_playlist(&conn, playlist_id, track_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_playlist(playlist_id: i64, state: State<'_, database::DbState>) -> Result<(), String> {
+    let conn = state.conn.lock().unwrap();
+    database::delete_playlist(&conn, playlist_id).map_err(|e| e.to_string())
+}
+
+/// Writes a synced-lyrics sidecar file next to an audio file (used by the Lyrics Editor).
+/// Only `.lrc` paths are accepted so the webview can't write arbitrary files.
+#[tauri::command]
+fn write_lrc_file(path: String, content: String) -> Result<(), String> {
+    let target = std::path::Path::new(&path);
+    let is_lrc = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("lrc"))
+        .unwrap_or(false);
+    if !is_lrc {
+        return Err("Only .lrc files can be written".to_string());
+    }
+    std::fs::write(target, content).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct LocalLyrics {
+    source: String,
+    content: String,
+    path: Option<String>,
+}
+
+/// Reads lyrics that live with the user's music: a sidecar `.lrc` next to the audio file
+/// first, then lyrics embedded in the file's tags. Never touches the network.
+#[tauri::command]
+async fn read_local_lyrics(file_path: String) -> Result<Option<LocalLyrics>, String> {
+    tokio::task::spawn_blocking(move || -> Result<Option<LocalLyrics>, String> {
+        let sidecar = std::path::Path::new(&file_path).with_extension("lrc");
+        if let Ok(bytes) = std::fs::read(&sidecar) {
+            let text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string();
+            if !text.trim().is_empty() {
+                return Ok(Some(LocalLyrics {
+                    source: "file".to_string(),
+                    content: text,
+                    path: Some(sidecar.to_string_lossy().to_string()),
+                }));
+            }
+        }
+        if let Some(text) = metadata::read_embedded_lyrics(&file_path) {
+            if !text.trim().is_empty() {
+                return Ok(Some(LocalLyrics {
+                    source: "embedded".to_string(),
+                    content: text,
+                    path: None,
+                }));
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -318,6 +378,10 @@ pub fn run() {
             create_playlist,
             add_track_to_playlist,
             remove_track_from_playlist,
+            delete_playlist,
+            write_lrc_file,
+            read_local_lyrics,
+            embed_track_lyrics,
             play_audio,
             pause_audio,
             resume_audio,

@@ -1,199 +1,191 @@
-import { Box, Typography, Button, InputBase, Select, MenuItem, IconButton, FormControl } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import { useState } from 'react';
-import AddRoundedIcon from '@mui/icons-material/AddRounded';
-import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
-import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
-import type { SmartPlaylistRule } from '../types/library';
+import { useMemo, useState } from 'react';
+import { Dialog } from '../components/Dialog';
+import { IconButton } from '../components/Controls';
+import { Icon } from '../components/Icon';
+import type { SmartPlaylistRule, Track } from '../types/library';
+import { plural } from '../lib/format';
 
 interface SmartPlaylistDialogProps {
   open: boolean;
   onClose: () => void;
-  onCreate: (name: string, rules: SmartPlaylistRule[]) => void;
+  tracks: Track[];
+  onCreate: (name: string, trackIds: number[]) => void;
 }
 
-export const SmartPlaylistDialog = ({ open, onClose, onCreate }: SmartPlaylistDialogProps) => {
-  const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
+const FIELDS: { value: SmartPlaylistRule['field']; label: string }[] = [
+  { value: 'title', label: 'Title' },
+  { value: 'artist', label: 'Artist' },
+  { value: 'album', label: 'Album' },
+  { value: 'duration', label: 'Length (sec)' },
+  { value: 'date_modified', label: 'Added (days ago)' },
+];
+
+const TEXT_OPS: { value: SmartPlaylistRule['operator']; label: string }[] = [
+  { value: 'contains', label: 'contains' },
+  { value: 'equals', label: 'is' },
+  { value: 'starts_with', label: 'starts with' },
+];
+const NUM_OPS: { value: SmartPlaylistRule['operator']; label: string }[] = [
+  { value: 'greater', label: 'more than' },
+  { value: 'less', label: 'less than' },
+  { value: 'equals', label: 'exactly' },
+];
+
+const isNumeric = (f: SmartPlaylistRule['field']) => f === 'duration' || f === 'date_modified';
+
+export function matchesRule(track: Track, rule: SmartPlaylistRule): boolean {
+  if (rule.value === '' || rule.value === undefined) return true;
+  if (isNumeric(rule.field)) {
+    const target = Number(rule.value);
+    if (!Number.isFinite(target)) return true;
+    const actual =
+      rule.field === 'duration' ? track.duration : (Date.now() / 1000 - track.date_modified) / 86400; // days ago
+    if (rule.operator === 'greater') return actual > target;
+    if (rule.operator === 'less') return actual < target;
+    return Math.round(actual) === Math.round(target);
+  }
+  const actual = String(track[rule.field] ?? '').toLowerCase();
+  const target = String(rule.value).toLowerCase().trim();
+  if (rule.operator === 'equals') return actual === target;
+  if (rule.operator === 'starts_with') return actual.startsWith(target);
+  return actual.includes(target);
+}
+
+export function SmartPlaylistDialog({ open, onClose, tracks, onCreate }: SmartPlaylistDialogProps) {
   const [name, setName] = useState('');
-  const [rules, setRules] = useState<SmartPlaylistRule[]>([
-    { field: 'artist', operator: 'contains', value: '' },
-  ]);
+  const [matchAll, setMatchAll] = useState(true);
+  const [limit, setLimit] = useState('');
+  const [rules, setRules] = useState<SmartPlaylistRule[]>([{ field: 'artist', operator: 'contains', value: '' }]);
 
-  if (!open) return null;
+  const matching = useMemo(() => {
+    const active = rules.filter((r) => r.value !== '');
+    if (active.length === 0) return [];
+    const list = tracks.filter((t) => (matchAll ? active.every((r) => matchesRule(t, r)) : active.some((r) => matchesRule(t, r))));
+    const n = parseInt(limit, 10);
+    return Number.isFinite(n) && n > 0 ? list.slice(0, n) : list;
+  }, [tracks, rules, matchAll, limit]);
 
-  const addRule = () => {
-    setRules([...rules, { field: 'title', operator: 'contains', value: '' }]);
-  };
+  const update = (i: number, patch: Partial<SmartPlaylistRule>) =>
+    setRules((prev) =>
+      prev.map((r, idx) => {
+        if (idx !== i) return r;
+        const next = { ...r, ...patch };
+        if (patch.field && isNumeric(patch.field) !== isNumeric(r.field)) {
+          next.operator = isNumeric(patch.field) ? 'greater' : 'contains';
+          next.value = '';
+        }
+        return next;
+      }),
+    );
 
-  const removeRule = (index: number) => {
-    setRules(rules.filter((_, i) => i !== index));
-  };
-
-  const updateRule = (index: number, updates: Partial<SmartPlaylistRule>) => {
-    setRules(rules.map((rule, i) => (i === index ? { ...rule, ...updates } : rule)));
-  };
-
-  const handleCreate = () => {
-    if (!name.trim()) return;
-    const validRules = rules.filter((r) => r.value !== '' && r.value !== undefined);
-    onCreate(name.trim(), validRules);
+  const reset = () => {
     setName('');
+    setLimit('');
+    setMatchAll(true);
     setRules([{ field: 'artist', operator: 'contains', value: '' }]);
+  };
+
+  const create = () => {
+    if (!name.trim() || matching.length === 0) return;
+    onCreate(name.trim(), matching.map((t) => t.id));
+    reset();
     onClose();
   };
 
   return (
-    <Box
-      sx={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1500,
-        bgcolor: 'rgba(0,0,0,0.5)',
-        backdropFilter: 'blur(8px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <Box
-        sx={{
-          width: '90%',
-          maxWidth: 480,
-          maxHeight: '80vh',
-          bgcolor: isDark ? 'rgba(28,28,32,0.95)' : 'rgba(255,255,255,0.95)',
-          backdropFilter: 'blur(30px)',
-          borderRadius: '16px',
-          border: isDark ? '0.5px solid rgba(255,255,255,0.12)' : '0.5px solid rgba(0,0,0,0.08)',
-          boxShadow: '0 24px 70px rgba(0,0,0,0.35)',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-        }}
-      >
-        {/* Header */}
-        <Box sx={{ p: 3, borderBottom: `0.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'}` }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <AutoAwesomeRoundedIcon sx={{ color: 'primary.main', fontSize: 24 }} />
-            <Typography sx={{ fontSize: 18, fontWeight: 700 }}>Create Smart Playlist</Typography>
-          </Box>
-          <Typography sx={{ fontSize: 13, color: 'text.secondary', mt: 1 }}>
-            Auto-updates based on rules you define
-          </Typography>
-        </Box>
+    <Dialog open={open} onClose={onClose} label="New Smart Playlist" width={600}>
+      <div className="dialog-icon">
+        <Icon name="sparkles" size={24} />
+      </div>
+      <div className="dialog-title">New Smart Playlist</div>
+      <p className="dialog-desc">Build a playlist automatically from rules. Matching songs are added when you create it.</p>
 
-        {/* Content */}
-        <Box sx={{ p: 3, overflowY: 'auto', flex: 1 }}>
-          <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 1 }}>
-            Playlist Name
-          </Typography>
-          <InputBase
-            placeholder="e.g. Recent Favorites"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            sx={{
-              width: '100%',
-              bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
-              borderRadius: '8px',
-              px: 2,
-              py: 1.5,
-              fontSize: 14,
-              border: '0.5px solid',
-              borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.1)',
-              mb: 3,
-            }}
-          />
+      <label className="field-label" htmlFor="sp-name">
+        Name
+      </label>
+      <label className="field lg" style={{ marginBottom: 18 }}>
+        <input id="sp-name" data-autofocus value={name} placeholder="e.g. Quick Hits" onChange={(e) => setName(e.target.value)} />
+      </label>
 
-          <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 1 }}>
-            Rules (match all)
-          </Typography>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+        <span className="field-label" style={{ margin: 0 }}>
+          Match
+        </span>
+        <select className="select" value={matchAll ? 'all' : 'any'} onChange={(e) => setMatchAll(e.target.value === 'all')} style={{ height: 30 }}>
+          <option value="all">all</option>
+          <option value="any">any</option>
+        </select>
+        <span className="field-label" style={{ margin: 0 }}>
+          of the following rules
+        </span>
+      </div>
 
-          {rules.map((rule, index) => (
-            <Box key={index} sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
-              <FormControl size="small" sx={{ flex: 1 }}>
-                <Select
-                  value={rule.field}
-                  onChange={(e) => updateRule(index, { field: e.target.value as SmartPlaylistRule['field'] })}
-                  sx={{ fontSize: 13, borderRadius: '8px' }}
-                >
-                  <MenuItem value="title">Title</MenuItem>
-                  <MenuItem value="artist">Artist</MenuItem>
-                  <MenuItem value="album">Album</MenuItem>
-                  <MenuItem value="duration">Duration (seconds)</MenuItem>
-                  <MenuItem value="date_modified">Date Modified</MenuItem>
-                </Select>
-              </FormControl>
-              <FormControl size="small" sx={{ flex: 1 }}>
-                <Select
-                  value={rule.operator}
-                  onChange={(e) => updateRule(index, { operator: e.target.value as SmartPlaylistRule['operator'] })}
-                  sx={{ fontSize: 13, borderRadius: '8px' }}
-                >
-                  <MenuItem value="contains">contains</MenuItem>
-                  <MenuItem value="equals">equals</MenuItem>
-                  <MenuItem value="starts_with">starts with</MenuItem>
-                  <MenuItem value="greater">greater than</MenuItem>
-                  <MenuItem value="less">less than</MenuItem>
-                </Select>
-              </FormControl>
-              <InputBase
-                placeholder="Value"
+      {rules.map((rule, i) => {
+        const ops = isNumeric(rule.field) ? NUM_OPS : TEXT_OPS;
+        return (
+          <div className="rule-row" key={i}>
+            <select className="select" value={rule.field} onChange={(e) => update(i, { field: e.target.value as SmartPlaylistRule['field'] })}>
+              {FIELDS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            <select className="select" value={rule.operator} onChange={(e) => update(i, { operator: e.target.value as SmartPlaylistRule['operator'] })}>
+              {ops.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <label className="field">
+              <input
                 value={rule.value}
-                type={rule.field === 'duration' ? 'number' : 'text'}
-                onChange={(e) => updateRule(index, { value: rule.field === 'duration' ? Number(e.target.value) || 0 : e.target.value })}
-                sx={{
-                  flex: 1,
-                  bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
-                  borderRadius: '8px',
-                  px: 1.5,
-                  py: 1,
-                  fontSize: 13,
-                  border: '0.5px solid',
-                  borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.1)',
-                }}
+                inputMode={isNumeric(rule.field) ? 'numeric' : 'text'}
+                placeholder={isNumeric(rule.field) ? '0' : 'Value'}
+                onChange={(e) => update(i, { value: isNumeric(rule.field) ? e.target.value.replace(/[^\d.]/g, '') : e.target.value })}
               />
-              {rules.length > 1 && (
-                <IconButton size="small" onClick={() => removeRule(index)} sx={{ color: 'text.secondary' }}>
-                  <DeleteRoundedIcon sx={{ fontSize: 18 }} />
-                </IconButton>
-              )}
-            </Box>
-          ))}
+            </label>
+            <IconButton
+              icon="close"
+              label="Remove rule"
+              size="sm"
+              iconSize={14}
+              noTip
+              disabled={rules.length === 1}
+              onClick={() => setRules((prev) => prev.filter((_, idx) => idx !== i))}
+            />
+          </div>
+        );
+      })}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 4 }}>
+        <button type="button" className="btn btn-plain" onClick={() => setRules((p) => [...p, { field: 'title', operator: 'contains', value: '' }])}>
+          <Icon name="plus" size={15} /> Add Rule
+        </button>
+        <span className="spacer" />
+        <span className="field-label" style={{ margin: 0 }}>
+          Limit to
+        </span>
+        <label className="field" style={{ width: 84, height: 30 }}>
+          <input value={limit} placeholder="∞" inputMode="numeric" onChange={(e) => setLimit(e.target.value.replace(/\D/g, ''))} />
+        </label>
+        <span className="field-label" style={{ margin: 0 }}>
+          songs
+        </span>
+      </div>
 
-          <Button
-            onClick={addRule}
-            startIcon={<AddRoundedIcon />}
-            sx={{
-              mt: 1,
-              color: 'text.secondary',
-              fontSize: 13,
-              textTransform: 'none',
-            }}
-          >
-            Add Rule
-          </Button>
-        </Box>
+      <div className="rule-preview">
+        {rules.some((r) => r.value !== '') ? `${plural(matching.length, 'song')} match` : 'Add a value to see matching songs'}
+      </div>
 
-        {/* Footer */}
-        <Box sx={{ p: 3, borderTop: `0.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'}` }}>
-          <Box sx={{ display: 'flex', gap: 2, justifyContent: 'flex-end' }}>
-            <Button onClick={onClose} sx={{ color: 'text.secondary', textTransform: 'none' }}>
-              Cancel
-            </Button>
-            <Button
-              variant="contained"
-              onClick={handleCreate}
-              disabled={!name.trim()}
-              sx={{ textTransform: 'none', fontWeight: 600 }}
-            >
-              Create Smart Playlist
-            </Button>
-          </Box>
-        </Box>
-      </Box>
-    </Box>
+      <div className="dialog-actions">
+        <button type="button" className="btn btn-gray" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-filled" disabled={!name.trim() || matching.length === 0} onClick={create}>
+          Create Playlist
+        </button>
+      </div>
+    </Dialog>
   );
-};
+}

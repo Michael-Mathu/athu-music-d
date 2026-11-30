@@ -1,50 +1,51 @@
 # Athu Music D: Project Handover Document
 
 ## Project Overview
-**Athu Music D** is an ultra-fast, offline-first native Desktop Music Player built using **Tauri v2**, **Rust**, and **React 19**. It features a pixel-accurate recreation of the **Vinyl** music player UI, adhering strictly to the **GTK4/Libadwaita** design language.
+**Athu Music D** is an offline-first desktop music player built with **Tauri v2**, **Rust** and **React 19**. Version 2.0 replaces the previous MUI/Libadwaita interface with a custom **"liquid glass"** design system inspired by current Apple, Material 3 Expressive and ColorOS design: translucent floating panels, concentric radii, springy motion and colors that adapt to the playing artwork. It targets **Windows, macOS and Linux**.
 
-## Latest Updates (as of v0.3.0)
-- **Global Typography Transition**: Switched to **Inter / SF Pro** globally for a modern, high-end OS feel, replacing the previous Roboto Serif.
-- **Adaptive Theme System**: Implemented a full **Adwaita Light Mode** (`#FAFAFA`) with pixel-accurate surface colors and shadows. The app now supports automatic system theme switching via `ThemeContext`.
-- **Desktop Integration (MPRIS & SMTC)**: Consolidated native media controls. The player now supports cross-platform media keys (Play/Pause, Seek, Metadata) and system-level media overlays on Windows and Linux.
-- **Library Sorting System**: Added a persistent sorting system for Tracks, Albums, and Artists. Users can sort by **Name (A-Z)** or **Date Modified (Newest First)**. Preferences are stored independently per view in `localStorage`.
-- **Interactive Lyrics Engine**:
-  - **Click-to-Seek**: Clicking any line in the synced lyrics view instantly jumps the player to that timestamp.
-  - **Lyrics Editor**: A new dedicated view for creating/adjusting LRC files, featuring real-time timestamp stamping and integrated online lyrics search.
-- **High-DPI Cover Art Caching**: Implemented a Rust-based thumbnail generation system (300x300 JPEGs) to significantly reduce memory overhead and improve library scrolling performance.
+## What changed in 2.0 (UI revamp, November 2026)
+- **No UI framework**: MUI and Emotion were removed. Styling is plain CSS with design tokens in `src/styles/tokens.css`; components are small React primitives in `src/components/`.
+- **App shell** (`src/App.tsx`): floating sidebar, collapsing toolbar with navigation history (back/forward + scroll restoration), floating player bar, slide-in inspector (Lyrics / Up Next), full-screen Now Playing, search palette, dialogs and toasts.
+- **Shared state** flows through `AppContext` (`src/app/AppContext.tsx`): `library`, `playback`, `route`/`navigate`, inspector state and `actions` (play list, play next, add to playlist, track context menus, scanning…).
+- **Playback clock** (`src/lib/clock.tsx`): the backend position is stored in a subscribable store and interpolated each frame. Use `useClockPosition()` for progress UI and `useActiveLyricIndex()` for lyrics — never put position into React state at the app level.
+- **Adaptive color** (`src/lib/color.ts`, `src/hooks/useArtworkPalette.ts`): palette extraction from artwork; App sets `--accent` / `--on-accent` on `<html>`; `AmbientBackground` sets `--art-1..3`.
+- **Preferences** (`src/lib/preferences.tsx`, localStorage key `athu-prefs-v2`): theme, accent, adaptive color, ambient background, reduce transparency, music folder. Migrates the 1.x `adw-theme`/`adw-accent` keys.
+- **Browser demo mode** (`src/lib/mock.ts`): `lib/tauri.ts#call()` routes to the mock when `window.__TAURI_INTERNALS__` is absent. Lazy-loaded; never bundled into the Tauri runtime path.
 
-## Technology Stack
-- **Framework**: [Tauri v2](https://tauri.app/) (Rust backend, React frontend).
-- **Frontend**: [React 19](https://reactjs.org/) + [Vite](https://vitejs.dev/).
-- **UI & Theming**: [MUI v6](https://mui.com/) with a custom **Libadwaita** design system.
-- **Typography**: Inter / SF Pro (via Fontsource).
-- **Backend**: Rust (Rodio for audio, Lofty for metadata, Souvlaki for SMTC/MPRIS).
-- **Plugins**: `tauri-plugin-global-shortcut`, `tauri-plugin-shell`.
+## Lyrics system (2.1)
+- `src/lib/lrc.ts` — LRC parser/serialiser (offset tag, word timing, metadata).
+- `src/lib/lyricsStore.ts` — IndexedDB store (`athu-lyrics` DB), negative-result TTL, per-song timing offsets (localStorage `athu-lyric-offsets`).
+- `src/lib/lyrics.ts` — resolution order: pinned (user chose/edited) → local `.lrc`/embedded (`read_local_lyrics`) → cache → LRCLIB fuzzy lookup → backend `fetch_track_lyrics` fallback. Matching/scoring lives here.
+- `src/hooks/useLyrics.ts` — runs the engine for the current song, prefetches the next one, exposes `lyrics` API on `AppContext` (refresh, applyCandidate, saveEdited, saveToFile, embedInFile, reset, setOffset, search).
+- `src/components/LyricsView.tsx` (panel + immersive), `src/components/LyricsSearch.tsx` (Find Lyrics sheet), `src/views/LyricsEditor.tsx`.
+- Automatic lookups never write to music files. Writing happens only via `write_lrc_file` (editor save, "Save as .lrc", or the *Save lyrics as .lrc files* setting) and `embed_track_lyrics` ("Embed in Song File").
 
-## Design System (Vinyl/Libadwaita)
-- **Accent Color**: Adwaita Blue (`#3584E4`), user-configurable.
-- **Radii**: 12px for window/containers, 8px for buttons/inputs, 4px for rows.
-- **Surfaces**: 
-  - **Dark**: Flat surfaces with 0.5px borders (`rgba(255,255,255,0.08)`).
-  - **Light**: Crisp white backgrounds (`#FAFAFA`) with subtle 0.5px borders and soft 0 2px 8px shadows for card elements.
-- **Layout**: Fixed 320px left panel, fluid right panel with icon-only `NavRail` at the top.
+## Platform window chrome
+- `src-tauri/tauri.conf.json` (Windows/Linux): frameless window (`decorations: false`, `shadow: true`); `WindowControls.tsx` renders Fluent (Windows) or GNOME-style (Linux) caption buttons.
+- `src-tauri/tauri.macos.conf.json`: native decorations with `titleBarStyle: Overlay`, hidden title and `trafficLightPosition`; the sidebar reserves space for the traffic lights.
+- `dragDropEnabled: false` is required so HTML5 drag-and-drop (songs → playlists) works on Windows.
+- `capabilities/default.json` grants window minimize / toggle-maximize / close / start-dragging / set-fullscreen.
 
-## File Architecture
-- `src/App.tsx`: Main logic, layout shell, and view routing.
-- `src/lib/ThemeContext.tsx`: Safe theme and accent color state (handles 'light', 'dark', 'system').
-- `src/theme/index.ts`: MUI theme definitions, including the new `Adwaita Light` variant.
-- `src/hooks/useSort.ts`: Persistent sorting state management.
-- `src/lib/utils/sorting.ts`: Generic sorting logic for library items.
-- `src/views/NowPlaying.tsx`: Main playback and interactive synced lyrics view.
-- `src/views/LyricsEditor.tsx`: Advanced synced lyrics editing and online search.
-- `src-tauri/src/mpris_smtc.rs`: Native desktop media integration.
-- `src-tauri/src/thumbnail_cache.rs`: High-DPI image processing and caching.
+## Backend additions
+- 2.0: `delete_playlist(playlist_id)` and `write_lrc_file(path, content)` in `src-tauri/src/lib.rs` (+ `database::delete_playlist`). `write_lrc_file` only accepts `.lrc` paths.
+- 2.1: `read_local_lyrics(file_path)` in `lib.rs`, `embed_track_lyrics(file_path, content)` in `lyrics.rs`, and `metadata::fetch_track_lyrics` no longer writes sidecars or replaces ID3 tags.
+- **None of the Rust changes have been compiled in this environment** (no Rust toolchain on the machine) — run `npm run tauri dev` once to confirm.
 
-## Deployment & Builds
-The project uses **GitHub Actions** for automated releases.
-1. Update version in `package.json` and `src-tauri/tauri.conf.json`.
-2. Tag the repository: `git tag v0.3.0 && git push --tags`.
-3. The release workflow will build and attach binaries for Windows and Linux.
+## Running
+- Desktop: `npm install` then `npm run tauri dev`.
+- UI only (no Rust): `npm run dev` and open http://localhost:1420 (demo library).
+- Type-check: `npm run typecheck`. Production web build: `npm run build`.
+
+## File map
+- `src/styles/` — tokens, base, components, layout, views, nowplaying.
+- `src/components/layout/` — Sidebar, Toolbar, PlayerBar (+ `Scrubber`), Inspector, WindowControls, AmbientBackground.
+- `src/components/` — Icon (icons + BrandMark), TrackList, NowPlayingPanels, SearchPalette, Menu, Dialog, Toast, Slider, Controls, Collections, Artwork, ArtistAvatar, ErrorBoundary.
+- `src/views/` — Home, Songs, Albums, Artists, Playlists, Settings, LyricsEditor, NowPlayingFullscreen, SmartPlaylistDialog.
+- `app-icon.svg` / `app-icon.png` — icon source; regenerate platform icons with `npx tauri icon app-icon.png`.
+- `ui-backup-original.zip` — snapshot of the 1.x UI files, configs, icons and Rust sources taken before the revamp (safe to delete once you're happy).
+
+## Store publishing checklist
+See the README section "Publishing to the Microsoft Store & Mac App Store" (signing, sandbox entitlements, CI job for macOS).
 
 ---
-*Updated by Athu Music D AI Assistant • April 24, 2026*
+*Updated November 29, 2026*

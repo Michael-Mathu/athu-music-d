@@ -1,279 +1,229 @@
-import { Box, Typography, Button, IconButton, InputBase } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import { Playlist, PlaylistTrack, Track } from '../types/library';
-import QueueMusicRoundedIcon from '@mui/icons-material/QueueMusicRounded';
-import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
-import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
-import { EmptyState } from '../components/EmptyState';
-import { PlaylistCover } from '../components/PlaylistCover';
-import { SmartPlaylistDialog } from './SmartPlaylistDialog';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useApp } from '../app/AppContext';
+import { MediaCard, PageHeader, PlaylistMosaic } from '../components/Collections';
+import { EmptyState, IconButton } from '../components/Controls';
+import { Icon } from '../components/Icon';
+import { useMenu, type MenuItem } from '../components/Menu';
+import { readTrackDragData, TrackList } from '../components/TrackList';
+import { useArtworkPalette } from '../hooks/useArtworkPalette';
+import { ambientFromPalette } from '../lib/color';
+import { usePreferences } from '../lib/preferences';
+import { formatTotalDuration, plural } from '../lib/format';
+import type { Playlist, Track } from '../types/library';
 
-interface PlaylistsProps {
-  playlists: Playlist[];
-  playlistTracks: Record<number, PlaylistTrack[]>;
-  tracks: Track[];
-  currentTrack: Track | null;
-  onAddCurrentTrack: (playlistId: number) => void;
-  onAddToPlaylist: (playlistId: number, trackId: number) => void;
-  onRemoveTrack: (playlistId: number, trackId: number) => void;
-  onCreatePlaylist: (name: string) => void;
-  onDeletePlaylist: (playlistId: number) => void;
+export function Playlists() {
+  const { route } = useApp();
+  return route.id ? <PlaylistDetail playlistId={route.id} /> : <PlaylistGrid />;
 }
 
-export const Playlists = ({
-  playlists,
-  playlistTracks,
-  tracks,
-  currentTrack,
-  onAddCurrentTrack,
-  onAddToPlaylist,
-  onRemoveTrack,
-  onCreatePlaylist,
-  onDeletePlaylist,
-}: PlaylistsProps) => {
-  const theme = useTheme();
-  const vinyl = theme.vinyl;
-  const isDark = theme.palette.mode === 'dark';
-  const [newPlaylistName, setNewPlaylistName] = useState('');
-  const [showSmartDialog, setShowSmartDialog] = useState(false);
-  const [dragOverPlaylistId, setDragOverPlaylistId] = useState<number | null>(null);
+function usePlaylistData() {
+  const { library } = useApp();
+  const trackById = useMemo(() => new Map(library.tracks.map((t) => [t.id, t])), [library.tracks]);
+  const tracksOf = (pl: Playlist): Track[] =>
+    (library.playlistTracks[pl.id] ?? [])
+      .slice()
+      .sort((a, b) => a.position - b.position)
+      .map((pt) => trackById.get(pt.track_id))
+      .filter((t): t is Track => !!t);
+  return { trackById, tracksOf };
+}
 
-  const getPlaylistCovers = (playlistId: number) => {
-    const plTracks = playlistTracks[playlistId] || [];
-    return plTracks.map((pt) => {
-      const track = tracks.find((t) => t.id === pt.track_id);
-      return track?.cover_art_data_url;
-    });
+function usePlaylistMenu() {
+  const { actions, playback } = useApp();
+  const { tracksOf } = usePlaylistData();
+  return (pl: Playlist): MenuItem[] => {
+    const ids = tracksOf(pl).map((t) => t.id);
+    return [
+      { label: 'Play', icon: 'play', disabled: !ids.length, onSelect: () => actions.playList(ids, 0) },
+      { label: 'Shuffle', icon: 'shuffle', disabled: !ids.length, onSelect: () => actions.shuffleList(ids) },
+      { separator: true },
+      { label: 'Play Next', icon: 'queue', disabled: !ids.length, onSelect: () => actions.playNext(ids) },
+      { label: 'Add to Queue', icon: 'plus', disabled: !ids.length, onSelect: () => actions.addToQueue(ids) },
+      {
+        label: 'Add Current Song',
+        icon: 'note',
+        disabled: !playback.currentTrack,
+        onSelect: () => playback.currentTrack && actions.addToPlaylist(pl, [playback.currentTrack.id]),
+      },
+      { separator: true },
+      { label: 'Delete Playlist…', icon: 'trash', danger: true, onSelect: () => actions.deletePlaylist(pl) },
+    ];
   };
+}
+
+function PlaylistGrid() {
+  const { library, navigate, actions } = useApp();
+  const { tracksOf } = usePlaylistData();
+  const menuFor = usePlaylistMenu();
 
   return (
-    <Box sx={{ width: '100%', pb: 10 }}>
-      {/* Create Playlist Card */}
-      <Box sx={{ px: 3, pt: 3, pb: 2 }}>
-        <Box 
-          sx={{ 
-            bgcolor: isDark ? '#2A2A2A' : '#FFFFFF', 
-            borderRadius: '10px', 
-            p: '16px',
-            border: isDark ? '0.5px solid rgba(255,255,255,0.08)' : '0.5px solid rgba(0,0,0,0.1)',
-            boxShadow: isDark ? 'none' : '0 2px 8px rgba(0,0,0,0.05)',
-          }}
-        >
-          <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 1.5 }}>
-            Create New Playlist
-          </Typography>
-          <Box sx={{ display: 'flex', gap: 2 }}>
-            <InputBase
-              placeholder="Playlist name (e.g. Summer Vibes)"
-              value={newPlaylistName}
-              onChange={(e) => setNewPlaylistName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && newPlaylistName.trim()) {
-                  onCreatePlaylist(newPlaylistName.trim());
-                  setNewPlaylistName('');
-                }
-              }}
-              sx={{
-                flexGrow: 1,
-                bgcolor: isDark ? '#1E1E1E' : '#F5F5F5',
-                color: 'text.primary',
-                borderRadius: '8px',
-                px: 2,
-                py: 1,
-                fontSize: 14,
-                border: '0.5px solid',
-                borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.1)',
-              }}
-            />
-            <Button
-              variant="contained"
-              disabled={!newPlaylistName.trim()}
-              onClick={() => {
-                onCreatePlaylist(newPlaylistName.trim());
-                setNewPlaylistName('');
-              }}
-              sx={{
-                bgcolor: `var(--adw-accent, ${theme.palette.primary.main})`,
-                color: '#FFFFFF',
-                borderRadius: '8px',
-                fontWeight: 700,
-                fontSize: 13,
-                textTransform: 'none',
-                px: 3,
-                '&:hover': {
-                  bgcolor: `var(--adw-accent, ${theme.palette.primary.main})`,
-                  opacity: 0.9
-                }
-              }}
-            >
-              CREATE
-            </Button>
-          </Box>
-          <Box sx={{ display: 'flex', gap: 2, mt: 2 }}>
-            <Button
-              onClick={() => setShowSmartDialog(true)}
-              startIcon={<AutoAwesomeRoundedIcon />}
-              sx={{
-                flex: 1,
-                bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
-                color: 'text.secondary',
-                borderRadius: '8px',
-                fontSize: 13,
-                fontWeight: 600,
-                textTransform: 'none',
-                border: '0.5px solid',
-                borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.1)',
-                '&:hover': {
-                  bgcolor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
-                },
-              }}
-            >
-              Smart Playlist
-            </Button>
-          </Box>
-        </Box>
-      </Box>
+    <div className="page view-enter">
+      <PageHeader title="Playlists" subtitle={plural(library.playlists.length, 'playlist')}>
+        <button type="button" className="btn btn-gray" onClick={actions.newSmartPlaylist}>
+          <Icon name="sparkles" size={16} /> Smart Playlist
+        </button>
+        <button type="button" className="btn btn-filled" onClick={() => actions.newPlaylist()}>
+          <Icon name="plus" size={16} /> New Playlist
+        </button>
+      </PageHeader>
 
-      {/* Empty state */}
-      {playlists.length === 0 && (
+      {library.playlists.length === 0 ? (
+        <EmptyState icon="playlist" title="No Playlists Yet" description="Collect your favorite songs in one place. Tip: drag songs onto a playlist in the sidebar.">
+          <button type="button" className="btn btn-filled" onClick={() => actions.newPlaylist()}>
+            <Icon name="plus" size={16} /> New Playlist
+          </button>
+          <button type="button" className="btn btn-gray" onClick={actions.newSmartPlaylist}>
+            <Icon name="sparkles" size={16} /> Smart Playlist
+          </button>
+        </EmptyState>
+      ) : (
+        <div className="card-grid">
+          <div className="card" role="button" tabIndex={0} onClick={() => actions.newPlaylist()} onKeyDown={(e) => e.key === 'Enter' && actions.newPlaylist()}>
+            <div className="card-art">
+              <div className="card-new">
+                <Icon name="plus" size={36} strokeWidth={1.5} />
+              </div>
+            </div>
+            <div className="card-title">New Playlist</div>
+            <div className="card-sub">Start a fresh collection</div>
+          </div>
+          {library.playlists.map((pl, i) => {
+            const items = tracksOf(pl);
+            const ids = items.map((t) => t.id);
+            return (
+              <MediaCard
+                key={pl.id}
+                delay={Math.min(i, 12) * 25}
+                title={pl.name}
+                subtitle={`${plural(items.length, 'song')}${items.length ? ` · ${formatTotalDuration(items.reduce((s, t) => s + t.duration, 0))}` : ''}`}
+                art={<PlaylistMosaic covers={items.map((t) => t.cover_art_data_url)} name={pl.name} />}
+                onOpen={() => navigate('playlists', pl.id)}
+                onPlay={ids.length ? () => actions.playList(ids, 0) : undefined}
+                menu={() => menuFor(pl)}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlaylistDetail({ playlistId }: { playlistId: number }) {
+  const { library, actions, navigate, playback } = useApp();
+  const { resolvedMode } = usePreferences();
+  const { openMenu } = useMenu();
+  const { tracksOf } = usePlaylistData();
+  const menuFor = usePlaylistMenu();
+  const [dropping, setDropping] = useState(false);
+
+  const playlist = library.playlists.find((p) => p.id === playlistId);
+  const tracks = useMemo(() => (playlist ? tracksOf(playlist) : []), [playlist, library.playlistTracks, library.tracks]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ids = tracks.map((t) => t.id);
+  const covers = tracks.map((t) => t.cover_art_data_url);
+  const palette = useArtworkPalette(covers.find(Boolean));
+  const hero = palette ? ambientFromPalette(palette, resolvedMode) : null;
+  const total = tracks.reduce((s, t) => s + t.duration, 0);
+  const isThisPlaying =
+    !!playback.currentTrackId && ids.includes(playback.currentTrackId) && playback.queueTrackIds.length === ids.length;
+
+  if (!playlist) {
+    return (
+      <div className="page">
+        <EmptyState icon="playlist" title="Playlist Not Found" description="It may have been deleted.">
+          <button type="button" className="btn btn-gray" onClick={() => navigate('playlists')}>
+            Back to Playlists
+          </button>
+        </EmptyState>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="page view-enter"
+      key={playlist.id}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('application/x-athu-tracks')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDropping(false);
+      }}
+      onDrop={(e) => {
+        setDropping(false);
+        const dropped = readTrackDragData(e);
+        if (dropped?.length) {
+          e.preventDefault();
+          actions.addToPlaylist(playlist, dropped);
+        }
+      }}
+      style={dropping ? { outline: '2px dashed var(--accent)', outlineOffset: -8, borderRadius: 20 } : undefined}
+    >
+      <div className="hero-backdrop" style={hero ? ({ '--hero-1': hero[0], '--hero-2': hero[1] } as React.CSSProperties) : undefined} />
+      <div className="hero">
+        <div className="hero-art">
+          <PlaylistMosaic covers={covers} name={playlist.name} radius={14} className="has-shadow" />
+        </div>
+        <div className="hero-meta">
+          <div className="t-eyebrow">Playlist</div>
+          <h1 className="hero-title">{playlist.name}</h1>
+          <div className="hero-info">{tracks.length ? `${plural(tracks.length, 'song')} · ${formatTotalDuration(total)}` : 'Empty playlist'}</div>
+          <div className="hero-actions">
+            <button
+              type="button"
+              className="btn btn-filled btn-lg"
+              disabled={!ids.length}
+              onClick={() => (isThisPlaying ? void playback.handleTogglePlayback() : actions.playList(ids, 0))}
+            >
+              <Icon name={isThisPlaying && playback.isPlaying ? 'pause' : 'play'} size={16} />
+              {isThisPlaying && playback.isPlaying ? 'Pause' : 'Play'}
+            </button>
+            <button type="button" className="btn btn-tinted btn-lg" disabled={!ids.length} onClick={() => actions.shuffleList(ids)}>
+              <Icon name="shuffle" size={17} /> Shuffle
+            </button>
+            <IconButton
+              icon="more"
+              label="More"
+              style={{ background: 'var(--surface-2)' }}
+              onClick={(e) => openMenu(menuFor(playlist), e.currentTarget)}
+            />
+          </div>
+        </div>
+      </div>
+
+      {tracks.length === 0 ? (
         <EmptyState
-          icon={<QueueMusicRoundedIcon sx={{ fontSize: 36 }} />}
-          title="No playlists yet"
-          description="Create your first playlist above to organize your music."
+          icon="note"
+          title="This Playlist Is Empty"
+          description="Right-click any song and choose Add to Playlist, or drag songs here from your library."
+        >
+          <button type="button" className="btn btn-gray" onClick={() => navigate('songs')}>
+            Browse Songs
+          </button>
+          {playback.currentTrack && (
+            <button type="button" className="btn btn-filled" onClick={() => actions.addToPlaylist(playlist, [playback.currentTrack!.id])}>
+              <Icon name="plus" size={15} /> Add “{playback.currentTrack.title}”
+            </button>
+          )}
+        </EmptyState>
+      ) : (
+        <TrackList
+          tracks={tracks}
+          variant="playlist"
+          extraMenu={(t) => [
+            { separator: true },
+            {
+              label: 'Remove from Playlist',
+              icon: 'trash',
+              danger: true,
+              onSelect: () => void library.removeFromPlaylist(playlist.id, t.id),
+            },
+          ]}
         />
       )}
-
-      {/* Playlists List */}
-      <Box sx={{ px: 2, display: 'flex', flexDirection: 'column' }}>
-        {playlists.map((playlist) => (
-          <Box key={playlist.id} sx={{ mb: 3 }}>
-            <Box
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
-                setDragOverPlaylistId(playlist.id);
-              }}
-              onDragLeave={() => {
-                setDragOverPlaylistId(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOverPlaylistId(null);
-                try {
-                  const data = JSON.parse(e.dataTransfer.getData('application/json'));
-                  if (data.type === 'track' && onAddToPlaylist) {
-                    onAddToPlaylist(playlist.id, data.id);
-                  }
-                } catch {
-                  // ignore invalid drop data
-                }
-              }}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                p: 1,
-                borderRadius: `${vinyl.radius.row}px`,
-                bgcolor: dragOverPlaylistId === playlist.id
-                  ? `color-mix(in srgb, var(--adw-accent, ${theme.palette.primary.main}) 12%, transparent)`
-                  : isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
-                height: 64,
-                gap: 2,
-                px: 2,
-                mb: 1,
-                transition: 'background-color 200ms',
-                border: dragOverPlaylistId === playlist.id
-                  ? `1px solid var(--adw-accent, ${theme.palette.primary.main})`
-                  : '1px solid transparent',
-              }}
-            >
-              <PlaylistCover images={getPlaylistCovers(playlist.id)} size={48} borderRadius={8} />
-              
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 15 }}>{playlist.name}</Typography>
-                <Typography sx={{ fontSize: 12, color: theme.palette.text.secondary }}>
-                  {playlist.track_count} {playlist.track_count === 1 ? 'Track' : 'Tracks'}
-                </Typography>
-              </Box>
-
-              <Button
-                variant="outlined"
-                size="small"
-                disabled={!currentTrack}
-                onClick={() => onAddCurrentTrack(playlist.id)}
-                sx={{
-                  borderRadius: '6px',
-                  textTransform: 'none',
-                  fontSize: 11,
-                  fontWeight: 700,
-                  borderColor: `var(--adw-accent, ${theme.palette.primary.main})`,
-                  color: `var(--adw-accent, ${theme.palette.primary.main})`,
-                  '&:hover': {
-                    borderColor: `var(--adw-accent, ${theme.palette.primary.main})`,
-                    bgcolor: `color-mix(in srgb, var(--adw-accent, ${theme.palette.primary.main}) 10%, transparent)`,
-                  }
-                }}
-              >
-                Add Current
-              </Button>
-
-              <IconButton
-                size="small"
-                aria-label={`Delete playlist ${playlist.name}`}
-                onClick={() => onDeletePlaylist(playlist.id)}
-                sx={{
-                  color: 'text.secondary',
-                  opacity: 0.5,
-                  '&:hover': { opacity: 1, color: '#E05C5C' },
-                  transition: 'opacity 200ms, color 200ms',
-                }}
-              >
-                <DeleteRoundedIcon sx={{ fontSize: 18 }} />
-              </IconButton>
-            </Box>
-
-            {/* Playlist Tracks Snippet */}
-            <Box sx={{ pl: 8, pr: 2 }}>
-              {(playlistTracks[playlist.id] || []).map(track => (
-                <Box 
-                  key={track.track_id}
-                  sx={{ 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    py: 0.5, 
-                    borderBottom: `0.5px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)'}`,
-                    '&:hover .del-track': { opacity: 1 },
-                  }}
-                >
-                  <Typography sx={{ fontSize: 13, flexGrow: 1, color: 'text.primary' }} noWrap>
-                    {track.title}
-                  </Typography>
-                  <Typography sx={{ fontSize: 12, color: 'text.secondary', mr: 1 }} noWrap>
-                    {track.artist}
-                  </Typography>
-                  <IconButton 
-                    className="del-track"
-                    size="small" 
-                    aria-label={`Remove ${track.title} from playlist`}
-                    onClick={() => onRemoveTrack(playlist.id, track.track_id)}
-                    sx={{ opacity: 0, color: 'text.secondary', transition: 'opacity 200ms' }}
-                  >
-                    <DeleteRoundedIcon sx={{ fontSize: 14 }} />
-                  </IconButton>
-                </Box>
-              ))}
-            </Box>
-          </Box>
-        ))}
-      </Box>
-
-      <SmartPlaylistDialog
-        open={showSmartDialog}
-        onClose={() => setShowSmartDialog(false)}
-        onCreate={(name) => {
-          onCreatePlaylist(name);
-        }}
-      />
-    </Box>
+    </div>
   );
-};
+}

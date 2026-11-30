@@ -1,331 +1,220 @@
-import { Box, Typography, Avatar, IconButton, Chip } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import { Artist, Album, Track } from '../types/library';
-import { useArtistMetadata } from '../lib/metadataWaterfall';
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
-import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
-import { useMemo } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
+import { VirtuosoGrid } from 'react-virtuoso';
+import { useApp } from '../app/AppContext';
+import { Artwork } from '../components/Artwork';
+import { ArtistAvatar } from '../components/ArtistAvatar';
+import { ArtistCard, FilterField, MediaCard, PageHeader, Shelf, SortButton } from '../components/Collections';
+import { EmptyState } from '../components/Controls';
+import { Icon } from '../components/Icon';
+import type { MenuItem } from '../components/Menu';
+import { TrackList } from '../components/TrackList';
+import { GridSkeleton } from '../components/Skeletons';
 import { useSort } from '../hooks/useSort';
+import { useArtworkPalette } from '../hooks/useArtworkPalette';
+import { useArtistMetadata } from '../lib/metadataWaterfall';
 import { sortItems } from '../lib/utils/sorting';
-import { LibrarySort } from '../components/LibrarySort';
-import { Virtuoso } from 'react-virtuoso';
+import { immersiveFromPalette, seededGradient } from '../lib/color';
+import { cleanBio, plural } from '../lib/format';
+import type { Artist } from '../types/library';
 
-const formatDuration = (duration: number) => {
-  const minutes = Math.floor(duration / 60);
-  const seconds = Math.floor(duration % 60);
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-};
-
-interface ArtistDetailsProps {
-  artist: Artist;
-  albums: Album[];
-  tracks: Track[];
-  onBack: () => void;
-  onPlayTrack: (id: number) => void;
+export function Artists() {
+  const { route } = useApp();
+  return route.id ? <ArtistDetail artistId={route.id} /> : <ArtistGrid />;
 }
 
-const ArtistDetailsInternal = ({ artist, albums, tracks, onBack, onPlayTrack }: ArtistDetailsProps) => {
-  const theme = useTheme();
-  const vinyl = theme.vinyl;
-  const isDark = theme.palette.mode === 'dark';
-  const { data, loading } = useArtistMetadata(artist.name);
+function ArtistGrid() {
+  const { library, navigate, actions, scrollEl } = useApp();
+  const [sort, setSort] = useSort('athu_sort_artists', 'name_asc');
+  const [filter, setFilter] = useState('');
+  const deferred = useDeferredValue(filter);
 
-  const artistAlbums = useMemo(() => albums.filter((a) => a.artist_id === artist.id), [artist.id, albums]);
-  const artistTracks = useMemo(() => tracks.filter((t) => t.artist_id === artist.id), [artist.id, tracks]);
+  const shown = useMemo(() => {
+    const sorted = sortItems(library.artists, sort);
+    const q = deferred.trim().toLowerCase();
+    return q ? sorted.filter((a) => a.name.toLowerCase().includes(q)) : sorted;
+  }, [library.artists, sort, deferred]);
 
-  return (
-    <Box sx={{ width: '100%', pb: 10, px: 3, pt: 2 }}>
-      <Box sx={{ mb: 2 }}>
-        <IconButton
-          onClick={onBack}
-          sx={{
-            color: 'text.primary',
-            bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
-            '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' },
-          }}
-        >
-          <ArrowBackRoundedIcon sx={{ fontSize: 20 }} />
-        </IconButton>
-      </Box>
-      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 6 }}>
-        <Avatar
-          src={data?.image_url || undefined}
-          sx={{
-            width: 180,
-            height: 180,
-            mb: 3,
-            bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
-            fontSize: 64,
-            borderRadius: '50%',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.12)',
-          }}
-        />
-        <Typography sx={{ fontWeight: 800, fontSize: 28, letterSpacing: '-0.02em', mb: 1 }}>{artist.name}</Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-          <Typography sx={{ color: 'text.secondary', fontSize: 14 }}>
-            {artist.album_count || 0} Albums • {artist.track_count || 0} Tracks
-          </Typography>
-          {data?.source && (
-            <Chip
-              label={`via ${data.source}`}
-              size="small"
-              sx={{
-                height: 20,
-                fontSize: 10,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                bgcolor: 'action.selected',
-                borderRadius: '10px',
-              }}
-            />
-          )}
-        </Box>
-      </Box>
+  const menuFor = (artist: Artist) => (): MenuItem[] => {
+    const ids = library.tracks.filter((t) => t.artist_id === artist.id).map((t) => t.id);
+    return [
+      { label: 'Play', icon: 'play', onSelect: () => actions.playList(ids, 0) },
+      { label: 'Shuffle', icon: 'shuffle', onSelect: () => actions.shuffleList(ids) },
+      { separator: true },
+      { label: 'Play Next', icon: 'queue', onSelect: () => actions.playNext(ids) },
+      { label: 'Add to Queue', icon: 'plus', onSelect: () => actions.addToQueue(ids) },
+    ];
+  };
 
-      <Box sx={{ mb: 6 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 16, mb: 2 }}>About</Typography>
-        <Box
-          sx={{
-            bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
-            borderRadius: '12px',
-            p: 3,
-            border: isDark ? '0.5px solid rgba(255,255,255,0.08)' : '0.5px solid rgba(0,0,0,0.08)',
-            boxShadow: isDark ? 'none' : '0 2px 10px rgba(0,0,0,0.04)',
-          }}
-        >
-          {loading ? (
-            <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>Loading biography...</Typography>
-          ) : data?.bio ? (
-            <>
-              <Typography sx={{ fontSize: 14, lineHeight: 1.7, color: 'text.primary' }}>
-                {data.bio.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#039;/g, "'").trim()}
-              </Typography>
-              {data.details?.formed && (
-                <Typography sx={{ mt: 2, display: 'block', color: 'text.secondary', fontSize: 12 }}>
-                  Formed: {data.details.formed}
-                </Typography>
-              )}
-            </>
-          ) : (
-            <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>No biography available.</Typography>
-          )}
-        </Box>
-      </Box>
-
-      <Box sx={{ mb: 4 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 16, mb: 2 }}>Discography</Typography>
-        <Box sx={{ mb: 4 }}>
-          <Typography sx={{ fontWeight: 600, fontSize: 14, color: 'text.secondary', mb: 1 }}>Albums</Typography>
-          <Box sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: 2, px: 1, flexWrap: 'nowrap' }}>
-            {artistAlbums.map((album) => (
-              <Box key={album.id} sx={{ width: 120, flexShrink: 0 }}>
-                <Box
-                  sx={{
-                    width: 120,
-                    height: 120,
-                    borderRadius: '10px',
-                    overflow: 'hidden',
-                    mb: 1,
-                    bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-                  }}
-                >
-                  <Box
-                    component="img"
-                    src={album.cover_art_data_url || undefined}
-                    alt={album.title}
-                    sx={{
-                      width: '100%',
-                      height: '100%',
-                      objectFit: 'cover',
-                      display: 'block',
-                    }}
-                  />
-                </Box>
-                <Typography sx={{ fontSize: 12, fontWeight: 600, lineHeight: 1.3 }} noWrap>
-                  {album.title}
-                </Typography>
-                <Typography sx={{ fontSize: 11, color: 'text.secondary', lineHeight: 1.3 }}>{album.year}</Typography>
-              </Box>
-            ))}
-          </Box>
-        </Box>
-      </Box>
-
-      <Box>
-        <Typography sx={{ fontWeight: 600, fontSize: 14, color: 'text.secondary', mb: 1 }}>All Tracks</Typography>
-        <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-          {artistTracks.map((track) => (
-            <Box
-              key={track.id}
-              onClick={() => onPlayTrack(track.id)}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                p: 1,
-                pr: 2,
-                borderRadius: `${vinyl.radius.row}px`,
-                cursor: 'pointer',
-                transition: 'background-color 150ms',
-                '&:hover': {
-                  bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)',
-                  '& .more-btn': { opacity: 1 },
-                },
-                height: 52,
-                gap: 2,
-              }}
-            >
-              <Avatar
-                variant="square"
-                src={track.cover_art_data_url || undefined}
-                sx={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: `${vinyl.radius.row}px`,
-                  bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
-                }}
-              />
-              <Box sx={{ flexGrow: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-                <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap>
-                  {track.title}
-                </Typography>
-                <Typography sx={{ fontSize: 12, color: 'text.secondary' }} noWrap>
-                  {track.album}
-                </Typography>
-              </Box>
-              <IconButton
-                className="more-btn"
-                size="small"
-                sx={{
-                  opacity: 0,
-                  transition: 'opacity 150ms',
-                  color: 'text.secondary',
-                  '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' },
-                }}
-              >
-                <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
-              </IconButton>
-              <Typography sx={{ color: 'text.secondary', fontSize: 12 }}>{formatDuration(track.duration)}</Typography>
-            </Box>
-          ))}
-        </Box>
-      </Box>
-    </Box>
-  );
-};
-
-interface ArtistRowProps {
-  artist: Artist;
-  onClick: () => void;
-}
-
-const ArtistRow = ({ artist, onClick }: ArtistRowProps) => {
-  const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
-  const { data } = useArtistMetadata(artist.name);
-
-  return (
-    <Box
-      onClick={onClick}
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        height: 60,
-        px: '16px',
-        cursor: 'pointer',
-        transition: 'background-color 150ms',
-        '&:hover': {
-          bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
-        },
-        borderRadius: '8px',
-        mx: '8px',
-        gap: '14px',
-      }}
-    >
-      <Avatar
-        src={data?.image_url || undefined}
-        sx={{
-          width: 44,
-          height: 44,
-          bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
-          color: 'text.secondary',
-        }}
-      />
-      <Box sx={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 14, lineHeight: 1.3 }}>{artist.name}</Typography>
-        <Typography sx={{ color: 'text.secondary', fontSize: 12, lineHeight: 1.3 }}>
-          {artist.album_count || 0} Albums • {artist.track_count || 0} Tracks
-        </Typography>
-      </Box>
-    </Box>
-  );
-};
-
-interface ArtistsProps {
-  artists: Artist[];
-  detailId?: number | null;
-  albums: Album[];
-  tracks: Track[];
-  onSelectArtist: (id: number) => void;
-  onBack: () => void;
-  onPlayTrack: (id: number) => void;
-}
-
-export const Artists = ({ artists, detailId, albums, tracks, onSelectArtist, onBack, onPlayTrack }: ArtistsProps) => {
-  const [sortOption, setSortOption] = useSort('athu_sort_artists');
-
-  const detailArtist = useMemo(() => (detailId ? artists.find((a) => a.id === detailId) : null), [detailId, artists]);
-
-  const sortedArtists = useMemo(() => sortItems(artists, sortOption), [artists, sortOption]);
-
-  if (detailArtist) {
+  if (library.loaded && library.artists.length === 0) {
     return (
-      <ArtistDetailsInternal
-        artist={detailArtist}
-        albums={albums}
-        tracks={tracks}
-        onBack={onBack}
-        onPlayTrack={onPlayTrack}
-      />
+      <div className="page view-enter">
+        <PageHeader title="Artists" />
+        <EmptyState icon="mic" title="No Artists Yet" description="Artists appear here once your music folder has been scanned.">
+          <button type="button" className="btn btn-filled" onClick={actions.chooseFolderAndScan}>
+            <Icon name="folderPlus" size={16} /> Add Music Folder
+          </button>
+        </EmptyState>
+      </div>
     );
   }
 
-  return (
-    <Box sx={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <Box
-        sx={{
-          px: 4,
-          pt: 3,
-          pb: 1,
-          flexShrink: 0,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-        }}
-      >
-        <Typography
-          sx={{
-            color: 'text.secondary',
-            fontWeight: 700,
-            letterSpacing: '0.05em',
-            textTransform: 'uppercase',
-            fontSize: 11,
-          }}
-        >
-          All Artists • {artists.length}
-        </Typography>
-        <LibrarySort value={sortOption} onChange={setSortOption} />
-      </Box>
-
-      <Box sx={{ flexGrow: 1, py: '8px', px: '4px' }}>
-        <Virtuoso
-          style={{ height: '100%' }}
-          data={sortedArtists}
-          itemContent={(_index, artist) => (
-            <ArtistRow key={artist.id} artist={artist} onClick={() => onSelectArtist(artist.id)} />
-          )}
-        />
-      </Box>
-    </Box>
+  const card = (a: Artist) => (
+    <ArtistCard
+      name={a.name}
+      subtitle={`${plural(a.album_count, 'album')} · ${plural(a.track_count, 'song')}`}
+      onOpen={() => navigate('artists', a.id)}
+      menu={menuFor(a)}
+    />
   );
-};
+
+  return (
+    <div className="page view-enter">
+      <PageHeader title="Artists" subtitle={plural(library.artists.length, 'artist')}>
+        <FilterField value={filter} onChange={setFilter} placeholder="Filter artists" />
+        <SortButton value={sort} onChange={setSort} />
+      </PageHeader>
+      {!library.loaded ? (
+        <GridSkeleton round />
+      ) : shown.length === 0 ? (
+        <div className="tl-empty">No artists match “{filter}”</div>
+      ) : scrollEl && shown.length > 48 ? (
+        <VirtuosoGrid
+          customScrollParent={scrollEl}
+          data={shown}
+          listClassName="card-grid"
+          increaseViewportBy={500}
+          computeItemKey={(_, a) => a.id}
+          itemContent={(_, a) => card(a)}
+          style={{ ['--card-min' as string]: '150px' }}
+        />
+      ) : (
+        <div className="card-grid" style={{ ['--card-min' as string]: '150px' }}>
+          {shown.map((a) => (
+            <div key={a.id}>{card(a)}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ArtistDetail({ artistId }: { artistId: number }) {
+  const { library, actions, navigate } = useApp();
+  const artist = library.artists.find((a) => a.id === artistId);
+  const { data, loading } = useArtistMetadata(artist?.name);
+  const [expanded, setExpanded] = useState(false);
+
+  const albums = useMemo(
+    () => library.albums.filter((a) => a.artist_id === artistId).sort((a, b) => (b.year ?? 0) - (a.year ?? 0)),
+    [library.albums, artistId],
+  );
+  const tracks = useMemo(() => library.tracks.filter((t) => t.artist_id === artistId), [library.tracks, artistId]);
+  const ids = useMemo(() => tracks.map((t) => t.id), [tracks]);
+  const palette = useArtworkPalette(data?.image_url ?? albums[0]?.cover_art_data_url);
+  const colors = palette ? immersiveFromPalette(palette) : artist ? seededGradient(artist.name) : null;
+  const bio = data?.bio ? cleanBio(data.bio) : '';
+
+  if (!artist) {
+    return (
+      <div className="page">
+        <EmptyState icon="mic" title="Artist Not Found" description="They may have been removed from your library.">
+          <button type="button" className="btn btn-gray" onClick={() => navigate('artists')}>
+            Back to Artists
+          </button>
+        </EmptyState>
+      </div>
+    );
+  }
+
+  const heroImage = data?.image_url ?? albums[0]?.cover_art_data_url ?? null;
+
+  return (
+    <div className="page view-enter" key={artist.id}>
+      <div
+        className="artist-hero"
+        style={colors ? ({ '--hero-1': colors[0], '--hero-2': colors[1] } as React.CSSProperties) : undefined}
+      >
+        {heroImage && <div className="artist-hero-bg" style={{ backgroundImage: `url("${heroImage}")` }} />}
+        <ArtistAvatar name={artist.name} />
+        <div style={{ minWidth: 0 }}>
+          <div className="t-eyebrow" style={{ color: 'rgba(255,255,255,0.7)', marginBottom: 8 }}>
+            Artist
+          </div>
+          <h1 className="artist-hero-name">{artist.name}</h1>
+          <div className="artist-hero-info">
+            {plural(albums.length || artist.album_count, 'album')} · {plural(tracks.length || artist.track_count, 'song')}
+            {data?.details?.formed ? ` · Since ${data.details.formed}` : ''}
+          </div>
+          <div className="hero-actions">
+            <button type="button" className="btn btn-filled btn-lg" style={{ background: '#fff', color: '#111' }} onClick={() => actions.playList(ids, 0)} disabled={!ids.length}>
+              <Icon name="play" size={16} /> Play
+            </button>
+            <button type="button" className="btn btn-tinted btn-lg" onClick={() => actions.shuffleList(ids)} disabled={!ids.length}>
+              <Icon name="shuffle" size={17} /> Shuffle
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {tracks.length > 0 && (
+        <section className="section">
+          <div className="section-head">
+            <h2>Top Songs</h2>
+          </div>
+          <TrackList tracks={tracks.slice(0, 10)} variant="compact" showHeader={false} className="top-songs" />
+        </section>
+      )}
+
+      {albums.length > 0 && (
+        <Shelf title="Albums">
+          {albums.map((a) => (
+            <MediaCard
+              key={a.id}
+              title={a.title}
+              subtitle={a.year ? String(a.year) : undefined}
+              art={<Artwork src={a.cover_art_data_url} seed={a.title} icon="albums" />}
+              onOpen={() => navigate('albums', a.id)}
+              onPlay={() => actions.playList(library.tracks.filter((t) => t.album_id === a.id).map((t) => t.id), 0)}
+            />
+          ))}
+        </Shelf>
+      )}
+
+      {tracks.length > 10 && (
+        <section className="section">
+          <div className="section-head">
+            <h2>All Songs</h2>
+          </div>
+          <TrackList tracks={tracks} variant="songs" showHeader showAlbum />
+        </section>
+      )}
+
+      <section className="section">
+        <div className="section-head">
+          <h2>About</h2>
+        </div>
+        <div className="bio-card">
+          {loading ? (
+            <>
+              <div className="skeleton" style={{ height: 14, width: '92%', marginBottom: 10 }} />
+              <div className="skeleton" style={{ height: 14, width: '86%', marginBottom: 10 }} />
+              <div className="skeleton" style={{ height: 14, width: '60%' }} />
+            </>
+          ) : bio ? (
+            <>
+              <p className={`bio-text ${expanded ? '' : 'is-clamped'}`}>{bio}</p>
+              {bio.length > 380 && (
+                <button type="button" className="btn btn-plain" style={{ marginTop: 8, marginLeft: -8 }} onClick={() => setExpanded((e) => !e)}>
+                  {expanded ? 'Show Less' : 'Read More'}
+                </button>
+              )}
+              {data?.source && <div className="bio-source">Source: {data.source}</div>}
+            </>
+          ) : (
+            <p className="muted">No biography available for {artist.name}.</p>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -85,4 +85,11 @@ export interface PlaylistTrack {
   duration: number;
 }
 
-export type NavView = 'queue' | 'tracks' | 'albums' | 'artists' | 'playlists' | 'settings' | 'lyrics-editor';
+export type NavView = 'home' | 'songs' | 'albums' | 'artists' | 'playlists' | 'settings' | 'lyrics-editor';
+
+export interface Route {
+  view: NavView;
+  id?: number | null;
+}
+
+export type InspectorTab = 'lyrics' | 'queue';
