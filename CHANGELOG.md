@@ -2,6 +2,13 @@
 
 All notable changes to the Athu Music D project will be documented in this file.
 
+## [2.1.1] - 2026-11-30
+
+### macOS
+- **One universal `.dmg`** that runs natively on both Apple Silicon and Intel Macs, replacing the two separate downloads.
+- The app is now **ad-hoc code-signed**, so Apple Silicon Macs show the standard "Open Anyway" prompt instead of reporting the unsigned app as damaged.
+- Clearer macOS install steps in the release notes and README.
+
 ## [2.1.0] - 2026-11-30
 
 A rebuild of the lyrics system, end to end, plus a UI polish pass.

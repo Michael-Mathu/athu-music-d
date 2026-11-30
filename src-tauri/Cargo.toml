@@ -1,6 +1,6 @@
 [package]
 name = "athu-music-d"
-version = "2.1.0"
+version = "2.1.1"
 description = "Athu Music D — an offline-first desktop music player"
 authors = ["Michael Mathu"]
 edition = "2021"

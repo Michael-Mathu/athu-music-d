@@ -40,11 +40,10 @@ It runs natively on **Windows, macOS and Linux**. Under the hood, a Rust audio e
 | System | Installer |
 |:--|:--|
 | **Windows 10 / 11** | `…_x64-setup.exe` (recommended) or `.msi` |
-| **macOS — Apple Silicon** | `…_aarch64.dmg` |
-| **macOS — Intel** | `…_x64.dmg` |
+| **macOS 11+ (Apple Silicon & Intel)** | `…_universal.dmg` |
 | **Linux** | `.AppImage` (any distro) · `.deb` (Ubuntu/Debian) · `.rpm` (Fedora/openSUSE) |
 
-Builds are not code-signed yet: on Windows choose **More info → Run anyway** if SmartScreen appears; on macOS right-click the app and choose **Open** (or run `xattr -cr "/Applications/Athu Music D.app"` if it reports the app as damaged).
+Builds are not code-signed yet: on Windows choose **More info → Run anyway** if SmartScreen appears; on macOS open it once, then click **Open Anyway** in *System Settings → Privacy & Security* (or run `xattr -cr "/Applications/Athu Music D.app"` if it reports the app as damaged).
 
 ---
 
@@ -253,7 +252,7 @@ The UI and bundle metadata are store-ready (category *Music*, descriptions, full
 
 - **Microsoft Store** — Build the installer (`npm run tauri build -- --bundles nsis`) and submit it as a Win32 app in Partner Center (or package as MSIX). Code-sign with your certificate (`bundle.windows.certificateThumbprint`).
 - **Mac App Store** — Requires an Apple Developer account, App Sandbox entitlements (user-selected folder read access for the music library, network client for lyrics/metadata), a provisioning profile, and signing with an *Apple Distribution* identity. See Tauri's App Store distribution guide.
-- **CI** — `.github/workflows/ci.yml` type-checks the frontend and runs `cargo check` on Windows, macOS and Linux for every push. Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds Windows (`.exe`/`.msi`), macOS (Apple Silicon + Intel `.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) installers and publishes them as a GitHub Release using `.github/RELEASE_NOTES.md`.
+- **CI** — `.github/workflows/ci.yml` type-checks the frontend and runs `cargo check` on Windows, macOS and Linux for every push. Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds Windows (`.exe`/`.msi`), macOS (universal `.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) installers and publishes them as a GitHub Release using `.github/RELEASE_NOTES.md`.
 
 ### Cutting a new release
 

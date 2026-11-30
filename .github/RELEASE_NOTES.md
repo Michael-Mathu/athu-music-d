@@ -16,12 +16,11 @@ Full details in the [changelog](https://github.com/Michael-Mathu/athu-music-d/bl
 | System | File |
 |:--|:--|
 | **Windows 10/11** | `Athu.Music.D_<version>_x64-setup.exe` (recommended) or the `.msi` |
-| **macOS — Apple Silicon (M1/M2/M3/M4)** | `Athu.Music.D_<version>_aarch64.dmg` |
-| **macOS — Intel** | `Athu.Music.D_<version>_x64.dmg` |
+| **macOS 11+ (Apple Silicon and Intel)** | `Athu.Music.D_<version>_universal.dmg` |
 | **Linux** | `.AppImage` (any distro), `.deb` (Ubuntu/Debian) or `.rpm` (Fedora/openSUSE) |
 
 ### First launch on an unsigned build
 These builds are not code-signed yet.
 - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
-- **macOS:** right-click the app → **Open**, or if macOS says the app is damaged run `xattr -cr "/Applications/Athu Music D.app"` in Terminal.
+- **macOS:** open the `.dmg` and drag **Athu Music D** into **Applications**. The first time you open it, macOS will block it: go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (on macOS 14 and older you can instead right-click the app → **Open**). If macOS ever says the app "is damaged", run `xattr -cr "/Applications/Athu Music D.app"` in Terminal.
 - **Linux AppImage:** `chmod +x Athu*.AppImage` then run it.

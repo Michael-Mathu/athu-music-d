@@ -20,14 +20,10 @@ jobs:
           - name: Windows
             platform: windows-latest
             args: '--bundles msi,nsis'
-          - name: macOS (Apple Silicon)
+          - name: macOS (Universal)
             platform: macos-latest
-            args: '--target aarch64-apple-darwin --bundles app,dmg'
-            rust-targets: aarch64-apple-darwin
-          - name: macOS (Intel)
-            platform: macos-latest
-            args: '--target x86_64-apple-darwin --bundles app,dmg'
-            rust-targets: x86_64-apple-darwin
+            args: '--target universal-apple-darwin --bundles app,dmg'
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
